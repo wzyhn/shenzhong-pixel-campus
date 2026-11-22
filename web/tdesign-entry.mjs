@@ -1,11 +1,16 @@
-import { h, nextTick, ref, render, shallowReactive } from "vue";
+import { createRenderer, h, nextTick, nodeOps, patchProp, ref, render, shallowReactive } from "vue";
 import Alert from "tdesign-vue-next/es/alert/alert.mjs";
 import Avatar from "tdesign-vue-next/es/avatar/avatar.mjs";
 import Button from "tdesign-vue-next/es/button/button.mjs";
 import Card from "tdesign-vue-next/es/card/card.mjs";
 import Dialog from "tdesign-vue-next/es/dialog/dialog.mjs";
+import DialogCard from "tdesign-vue-next/es/dialog/dialog-card.mjs";
+import Empty from "tdesign-vue-next/es/empty/empty.mjs";
 import Input from "tdesign-vue-next/es/input/input.mjs";
+import Loading from "tdesign-vue-next/es/loading/loading.mjs";
 import Progress from "tdesign-vue-next/es/progress/progress.mjs";
+import Radio from "tdesign-vue-next/es/radio/radio.mjs";
+import RadioGroup from "tdesign-vue-next/es/radio/group.mjs";
 import Select from "tdesign-vue-next/es/select/select.mjs";
 import Tag from "tdesign-vue-next/es/tag/tag.mjs";
 import Textarea from "tdesign-vue-next/es/textarea/textarea.mjs";
@@ -13,11 +18,19 @@ import Book from "tdesign-icons-vue-next/esm/components/book-open.js";
 import Back from "tdesign-icons-vue-next/esm/components/chevron-left.js";
 import Camera from "tdesign-icons-vue-next/esm/components/camera.js";
 import Catalog from "tdesign-icons-vue-next/esm/components/catalog.js";
+import Chat from "tdesign-icons-vue-next/esm/components/chat.js";
+import Cloud from "tdesign-icons-vue-next/esm/components/cloud.js";
 import Home from "tdesign-icons-vue-next/esm/components/home.js";
 import Location from "tdesign-icons-vue-next/esm/components/location.js";
+import Moon from "tdesign-icons-vue-next/esm/components/moon.js";
+import Music from "tdesign-icons-vue-next/esm/components/music.js";
 import Play from "tdesign-icons-vue-next/esm/components/play-circle.js";
+import Rain from "tdesign-icons-vue-next/esm/components/rain-light.js";
+import Search from "tdesign-icons-vue-next/esm/components/search.js";
 import Setting from "tdesign-icons-vue-next/esm/components/setting.js";
 import Share from "tdesign-icons-vue-next/esm/components/share.js";
+import Snow from "tdesign-icons-vue-next/esm/components/snowflake.js";
+import Sun from "tdesign-icons-vue-next/esm/components/sunny.js";
 import Sound from "tdesign-icons-vue-next/esm/components/sound.js";
 import Mute from "tdesign-icons-vue-next/esm/components/sound-mute.js";
 import User from "tdesign-icons-vue-next/esm/components/user.js";
@@ -29,8 +42,12 @@ function mount(component, props, slots) {
   return element;
 }
 
-const icons = { book: Book, back: Back, camera: Camera, catalog: Catalog, home: Home, location: Location,
-  play: Play, setting: Setting, share: Share, sound: Sound, mute: Mute, user: User };
+const icons = {
+  book: Book, back: Back, camera: Camera, catalog: Catalog, chat: Chat, home: Home,
+  location: Location, moon: Moon, music: Music, mute: Mute, play: Play, rain: Rain,
+  search: Search, setting: Setting, share: Share, snow: Snow, sound: Sound, sun: Sun,
+  user: User, weather: Cloud,
+};
 
 export function icon(name, size = "20px") {
   return mount(icons[name], { size, "aria-hidden": "true", focusable: "false" }).firstElementChild;
@@ -40,7 +57,7 @@ export function avatar(text) {
   return mount(Avatar, { size: "large", alt: text }, { default: () => text }).firstElementChild;
 }
 
-export function button(text, onClick, className = "") {
+export function button(text, onClick, className = "", { symbol, ...props } = {}) {
   const primary = className.split(/\s+/).includes("primary");
   return mount(Button, {
     type: "button",
@@ -49,7 +66,62 @@ export function button(text, onClick, className = "") {
     theme: primary ? "primary" : "default",
     content: text,
     onClick,
+    ...props,
+    icon: symbol ? () => h(icons[symbol], { "aria-hidden": "true", focusable: "false" }) : undefined,
   }).firstElementChild;
+}
+
+export function buttonText(button, text) {
+  button.querySelector(".t-button__text").textContent = text;
+}
+
+// The map engine keeps references to its stock controls and their listeners. Mount the
+// component around those DOM nodes without replacing their content or event handlers.
+let adoptedControl;
+const gameControlRenderer = createRenderer({
+  ...nodeOps,
+  createElement(tag, ...options) {
+    if (tag === adoptedControl?.localName) return adoptedControl;
+    return nodeOps.createElement(tag, ...options);
+  },
+  insert(node, parent, anchor) {
+    if ((node === adoptedControl && node.localName === "button") || parent === adoptedControl) return;
+    nodeOps.insert(node, parent, anchor);
+  },
+  patchProp(node, name, oldValue, value, ...options) {
+    if (node !== adoptedControl) patchProp(node, name, oldValue, value, ...options);
+    else if (name === "class" && value) node.classList.add(...value.split(/\s+/));
+  },
+});
+
+export function bindGameControl(control) {
+  const doc = control.ownerDocument;
+  const host = doc.createElement("div");
+  const isButton = control.localName === "button";
+  const focused = !isButton && doc.activeElement === control;
+  const slot = isButton ? null : doc.createComment("campus game control");
+  if (slot) control.before(slot);
+  const component = isButton ? Button : control.localName === "textarea" ? Textarea : Input;
+  const props = isButton
+    ? { variant: "outline", theme: "default" }
+    : { class: "campus-game-field", defaultValue: control.value };
+  adoptedControl = control;
+  try {
+    gameControlRenderer.render(h(component, props), host);
+  } finally {
+    adoptedControl = undefined;
+    slot?.replaceWith(host.firstElementChild ?? control);
+    if (focused) control.focus({ preventScroll: true });
+  }
+}
+
+export function radioGroup({ name, choices, itemClass, onChange }) {
+  const element = mount(RadioGroup, { name, onChange }, {
+    default: () => choices.map(({ id, label }) => h(Radio, {
+      key: id, value: id, label, class: itemClass,
+    })),
+  });
+  return { element, destroy: () => render(null, element) };
 }
 
 export function actionLink(text, href, className = "") {
@@ -83,15 +155,26 @@ export function card(content, className) {
   ).firstElementChild;
 }
 
+export function dialogCard(className, attributes) {
+  const element = mount(DialogCard, {
+    dialogClassName: className, header: false, footer: false, closeBtn: false,
+    role: "dialog", "aria-modal": "true", ...attributes,
+  }).firstElementChild;
+  return { element, body: element.querySelector(".t-dialog__body") };
+}
+
 export function field(kind, attributes = {}) {
-  const { value, placeholder, maxlength, type, ...native } = attributes;
+  const { value, placeholder, maxlength, type, className, ...native } = attributes;
   const element = mount(kind === "textarea" ? Textarea : Input, {
     defaultValue: value,
     placeholder,
     maxlength,
+    class: className,
     ...(kind === "input" && type ? { type } : {}),
   });
   const control = element.querySelector(kind);
+  // Keep native search and enter-key behavior on platforms where TDesign's Input uses text.
+  if (kind === "input" && type) control.type = type;
   if (maxlength !== undefined) control.maxLength = Number(maxlength);
   for (const [name, attribute] of Object.entries(native)) control.setAttribute(name, attribute);
   return { element, control };
@@ -99,8 +182,12 @@ export function field(kind, attributes = {}) {
 
 let selectCount = 0;
 
-export function select({ id, label, options, value, onChange, disabled, placeholder }) {
+export function select({ id, label, options, value, onChange, disabled, placeholder, doc = document }) {
   const state = shallowReactive({ options, value, disabled, open: false });
+  const iframe = doc !== document;
+  const portal = document.createElement("div");
+  // Popup checks the container against the host realm's HTMLElement constructor.
+  doc.body.append(portal);
   const popupClass = "paperplane-select-popup-" + ++selectCount;
   const listId = popupClass + "-options";
   const element = mount(() =>
@@ -110,7 +197,7 @@ export function select({ id, label, options, value, onChange, disabled, placehol
       disabled: state.disabled,
       placeholder,
       popupVisible: state.open,
-      popupProps: { overlayClassName: popupClass },
+      popupProps: { overlayClassName: popupClass, attach: () => portal },
       onPopupVisibleChange: setOpen,
       onChange(next) {
         state.value = next;
@@ -127,7 +214,9 @@ export function select({ id, label, options, value, onChange, disabled, placehol
   function getList() {
     return element.ownerDocument.getElementsByClassName(popupClass)[0]?.querySelector(".t-select__list");
   }
-  function setOpen(open) {
+  function setOpen(open, context) {
+    // Popup reports a synthetic hover close when the connected trigger is in the child document.
+    if (iframe && !open && context?.trigger === "trigger-element-hover" && input.getClientRects().length) return;
     state.open = open;
     input.setAttribute("aria-expanded", String(open));
     if (open) void nextTick(syncOptions);
@@ -154,6 +243,12 @@ export function select({ id, label, options, value, onChange, disabled, placehol
     if (active) input.setAttribute("aria-activedescendant", active.id);
     else input.removeAttribute("aria-activedescendant");
   }
+  const optionsObserver = new MutationObserver(syncOptions);
+  optionsObserver.observe(portal, { childList: true, subtree: true });
+  function outside(event) {
+    if (state.open && !element.contains(event.target) && !portal.contains(event.target)) setOpen(false);
+  }
+  if (iframe) doc.addEventListener("pointerdown", outside, true);
   input.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") void nextTick(syncOptions);
@@ -183,8 +278,14 @@ export function select({ id, label, options, value, onChange, disabled, placehol
     setDisabled(next) {
       state.disabled = next;
     },
+    close() {
+      setOpen(false);
+    },
     destroy() {
+      optionsObserver.disconnect();
+      if (iframe) doc.removeEventListener("pointerdown", outside, true);
       render(null, element);
+      portal.remove();
     },
   };
 }
@@ -194,12 +295,21 @@ export function tag(text, theme = "primary") {
 }
 
 export function alert(text, theme = "info") {
-  const message = ref(text);
-  const element = mount(() => h(Alert, { theme, message: message.value }));
-  element.setText = (next) => {
-    message.value = next;
+  const state = shallowReactive({ text, theme });
+  const element = mount(() => h(Alert, { theme: state.theme, message: state.text }));
+  element.setText = (next, theme = state.theme) => {
+    state.text = next;
+    state.theme = theme;
   };
   return element;
+}
+
+export function loading(text) {
+  return mount(Loading, { text, size: "small", role: "status" }).firstElementChild;
+}
+
+export function empty(description, className = "") {
+  return mount(Empty, { description, size: "small", class: className, role: "status" }).firstElementChild;
 }
 
 export function progress(percentage, attributes = {}) {

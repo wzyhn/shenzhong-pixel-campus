@@ -4,6 +4,7 @@ import { installCampusCamera } from "./campus-camera-install.mjs";
 import { connectCampusChat } from "./campus-chat.mjs";
 import { connectCampusAuthor } from "./campus-author.mjs";
 import { connectCampusClues } from "./campus-clues.mjs";
+import { connectCampusGameControls } from "./campus-game-controls.mjs";
 import { connectCampusHud, connectCampusQuickControls, keepCampusResizeWarningsInConsole } from "./campus-hud.mjs";
 import { connectCampusOverview } from "./campus-overview.mjs";
 import { installCampusRoom } from "./campus-room.mjs";
@@ -64,7 +65,7 @@ export function campusDocument(url) {
   return CAMPUS_PATH + (query.toString() ? `?${query}` : "") + (intent.toString() ? `#${intent}` : "");
 }
 
-function connectCampusClueMenu(child, open) {
+function connectCampusClueMenu(child, design, open) {
   const doc = child.document;
   const menu = doc.getElementById("pp-menu");
   if (!menu) return () => {};
@@ -75,17 +76,10 @@ function connectCampusClueMenu(child, open) {
     const section = doc.createElement("div");
     section.className = "pp-rowset";
     section.dataset.campusClues = "";
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.className = "pp-item";
-    button.innerHTML = child.PPTD.icon("search");
-    const label = doc.createElement("span");
-    label.textContent = "校园线索";
-    button.append(label);
-    button.addEventListener("click", () => {
+    const button = design.button("校园线索", () => {
       doc.getElementById("pp-close")?.click();
       void open();
-    });
+    }, "pp-item", { symbol: "search", variant: "text" });
     section.append(button);
     shortcuts.after(section);
   }
@@ -140,7 +134,7 @@ function labelCampusSession(child) {
   return () => observer.disconnect();
 }
 
-function connectAudio(child, bgm) {
+function connectAudio(child, design, bgm) {
   const source = child.BGM_SRC;
   const Audio = child.Audio;
   const audioMenu = child.PPAudio;
@@ -164,12 +158,12 @@ function connectAudio(child, bgm) {
     unsubscribe?.();
     const original = parent.querySelector('button[role="switch"][aria-label="校园原声"]');
     if (!original) return;
-    const control = original.cloneNode();
-    control.setAttribute("aria-label", "校园音乐");
+    const control = design.button("", () => void bgm.setEnabled(!bgm.getState().enabled), original.className, {
+      role: "switch", "aria-label": "校园音乐",
+    });
     const label = original.parentElement.querySelector(".ppa-label");
     if (label) label.textContent = "校园音乐";
     original.replaceWith(control);
-    control.addEventListener("click", () => void bgm.setEnabled(!bgm.getState().enabled));
     unsubscribe = bgm.subscribe(({ enabled }) =>
       control.setAttribute("aria-checked", String(enabled)),
     );
@@ -195,7 +189,20 @@ function connectAudio(child, bgm) {
   };
 }
 
-export function mountCampusEmbed(host, { bgm, identity, principalID, onReady }) {
+async function loadFrameDesign(doc, signal) {
+  // The authorized HTML's inline CSP permits style elements but restricts external scripts.
+  // The host renders components and the same-origin document adopts their DOM nodes.
+  const response = await fetch("/tdesign.css", { credentials: "same-origin", signal });
+  if (!response.ok) throw new Error("Campus component stylesheet unavailable");
+  const css = await response.text();
+  if (signal.aborted) return;
+  const style = doc.createElement("style");
+  style.textContent = css;
+  doc.head.prepend(style);
+  signal.addEventListener("abort", () => style.remove(), { once: true });
+}
+
+export function mountCampusEmbed(host, { bgm, design, identity, principalID, onReady }) {
   const doc = host.ownerDocument;
   const parent = doc.defaultView;
   const frame = doc.createElement("iframe");
@@ -216,23 +223,18 @@ export function mountCampusEmbed(host, { bgm, identity, principalID, onReady }) 
   const status = doc.createElement("div");
   status.className = "campus-frame-status";
   status.setAttribute("role", "status");
-  const message = doc.createElement("span");
-  message.textContent = "正在打开校园…";
-  const retry = doc.createElement("button");
-  retry.type = "button";
-  retry.textContent = "重新载入";
-  retry.hidden = true;
-  retry.addEventListener("click", () => parent.location.reload());
-  status.append(message, retry);
+  const loading = design.loading("正在打开校园…");
+  const retry = design.button("重新载入", () => parent.location.reload(), "primary");
+  const message = design.alert("校园暂时未能载入。", "error");
+  status.append(loading);
 
-  let disconnect, deadline, generation = 0, disposed = false, opening = true;
+  let disconnect, deadline, frameDesign, generation = 0, disposed = false, opening = true;
   function showFallback() {
     opening = false;
     clearTimeout(deadline);
     onReady(false);
     frame.setAttribute("aria-busy", "true");
-    message.textContent = "校园暂时未能载入。";
-    retry.hidden = false;
+    status.replaceChildren(message, retry);
     status.hidden = false;
   }
   function watchOpening() {
@@ -244,6 +246,7 @@ export function mountCampusEmbed(host, { bgm, identity, principalID, onReady }) 
 
   async function onLoad() {
     const turn = ++generation;
+    frameDesign?.abort();
     disconnect?.();
     disconnect = undefined;
     if (disposed) return;
@@ -253,13 +256,17 @@ export function mountCampusEmbed(host, { bgm, identity, principalID, onReady }) 
         showFallback();
         return;
       }
+      frameDesign = new AbortController();
+      await loadFrameDesign(child.document, frameDesign.signal);
+      if (disposed || turn !== generation) return;
       const closeResizeWarnings = keepCampusResizeWarningsInConsole(child);
-      const audio = connectAudio(child, bgm);
-      const hud = connectCampusHud(child, frame);
+      const closeGameControls = connectCampusGameControls(child, design);
+      const audio = connectAudio(child, design, bgm);
+      const hud = connectCampusHud(child, frame, design);
       const closeDress = connectCampusDressPreview(child);
       const closeCamera = installCampusCamera(child);
-      const closeControls = connectCampusQuickControls(child, bgm, audio.toggleEffects);
-      const closeAuthor = connectCampusAuthor(child);
+      const closeControls = connectCampusQuickControls(child, design, bgm, audio.toggleEffects);
+      const closeAuthor = connectCampusAuthor(child, design);
       const room = installCampusRoom(child, { principalID, current: identity.current });
       const session = identity.connect(child);
       const closeLabel = labelCampusSession(child);
@@ -277,6 +284,7 @@ export function mountCampusEmbed(host, { bgm, identity, principalID, onReady }) 
         closeAuthor();
         closeControls();
         closeResizeWarnings();
+        closeGameControls();
         closeCamera();
         closeDress();
         hud.destroy();
@@ -287,22 +295,23 @@ export function mountCampusEmbed(host, { bgm, identity, principalID, onReady }) 
       hud.compactRoster();
       room.ensureJoined();
       try {
-        overview = connectCampusOverview(child, { dismissEmoji: () => chat?.dismissEmoji() });
+        overview = connectCampusOverview(child, { design, dismissEmoji: () => chat?.dismissEmoji() });
         hud.attachQuickMap(overview.open);
       } catch { /* The original map remains usable. */ }
       try {
-        chat = connectCampusChat(child, { identity });
+        chat = connectCampusChat(child, { design, identity });
       } catch { /* Map navigation remains available when chat is unavailable. */ }
       try {
         clues = connectCampusClues(child, {
+          design,
           incoming: campusClueIntent(new URL(parent.location.href)),
           visit: ({ id, light, zoom, facing }) => places.has(id) && child.PPGame.goToPlace(id, { light, zoom, facing }),
           href: (id) => typeof id === "string" && clueId.test(id) ? new URL(`/?clue=${id}`, parent.location.origin).href : null,
         });
-        closeClueMenu = connectCampusClueMenu(child, clues.open);
+        closeClueMenu = connectCampusClueMenu(child, design, clues.open);
       } catch { /* An unavailable clue does not stop roaming. */ }
       try {
-        album = connectCampusAlbum(child, { principalID, current: identity.current });
+        album = connectCampusAlbum(child, { design, principalID, current: identity.current });
         void album.ready.catch(() => {});
       } catch { /* Campus play remains available when album storage is denied. */ }
       await hud.css;
@@ -323,6 +332,7 @@ export function mountCampusEmbed(host, { bgm, identity, principalID, onReady }) 
   return () => {
     if (disposed) return;
     disposed = true;
+    frameDesign?.abort();
     clearTimeout(deadline);
     doc.removeEventListener("visibilitychange", watchOpening);
     disconnect?.();
