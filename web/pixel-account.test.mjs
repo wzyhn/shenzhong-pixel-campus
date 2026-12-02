@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { createPixelAccountHandoff, hasPixelAccountHandoff, pixelAccountConfirmation } from "./pixel-account.mjs";
+import { createPixelAccountHandoff, hasPixelAccountHandoff, logoutPixelAccount, lookupPixelBrowserAccount, pixelAccountConfirmation,
+  readPublishedBrowserModes } from "./pixel-account.mjs";
 
 const origin = "https://shenzhong.wequer.cn";
 const campus = "shenzhou-changjiang-east-road";
@@ -25,6 +26,10 @@ test("only same-origin account flow can open a confirmation target", () => {
   });
   assert.equal(pixelAccountConfirmation(challenge, "mobile", approval, nativeReference), null);
   assert.equal(pixelAccountConfirmation(challenge, "mini", approval, nativeReference + "&token=x"), null);
+  for (const invalid of [challenge.toUpperCase(), challenge.replace("4dd1", "1dd1"), challenge.replace("a9aa", "39aa")]) {
+    assert.equal(pixelAccountConfirmation(invalid, "desktop"), null);
+    assert.equal(pixelAccountConfirmation(invalid, "mobile"), null);
+  }
 });
 
 test("the original browser proves the challenge and retries an uncertain exchange with the same operation", async () => {
@@ -54,7 +59,10 @@ test("the original browser proves the challenge and retries an uncertain exchang
   assert.equal(calls[0].body.code_verifier, undefined);
   assert.deepEqual(calls[2].body, calls[3].body);
   assert.equal(calls[3].body.expected_principal_id, seat);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
+  assert.deepEqual(calls[4], { url: "/pixel/account/verify", body: {
+    challenge_id: challenge, code_verifier: calls[3].body.code_verifier, operation_id: calls[3].body.operation_id,
+  } });
   client.close(false);
 });
 
@@ -125,10 +133,56 @@ test("closing before account adoption cancels even after the browser receives th
   await client.status();
   assert.equal(await client.exchange(), seat);
   client.close();
-  assert.deepEqual(calls.map(({ action }) => action), ["challenges", "status", "exchange", "cancel"]);
-  assert.equal(calls[3].body.challenge_id, calls[2].body.challenge_id);
-  assert.equal(calls[3].body.code_verifier, calls[2].body.code_verifier);
-  assert.equal(calls[3].keepalive, true);
+  assert.deepEqual(calls.map(({ action }) => action), ["challenges", "status", "exchange", "verify", "cancel"]);
+  assert.equal(calls[4].body.challenge_id, calls[2].body.challenge_id);
+  assert.equal(calls[4].body.code_verifier, calls[2].body.code_verifier);
+  assert.equal(calls[4].keepalive, true);
+});
+
+test("standalone recovery checks a current cookie alone and logout names the exact grant", async () => {
+  const calls = [];
+  const granted = { principal_id: seat, challenge_id: challenge, campus_id: campus, mode: "desktop" };
+  let result = Response.json(granted);
+  const fetchImpl = async (url, options) => {
+    assert.equal(options.method, "POST");
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.cache, "no-store");
+    calls.push([url, JSON.parse(options.body)]);
+    return result;
+  };
+  const lookup = () => lookupPixelBrowserAccount({ campus, enabledModes: ["desktop"], fetchImpl });
+  assert.deepEqual(await lookup(), { principal: seat, challenge, mode: "desktop" });
+  assert.deepEqual(calls.pop(), ["/pixel/account/verify", { campus_id: campus }]);
+  result = Response.json({ ...granted, mode: "mobile" });
+  assert.equal(await lookup(), null);
+  result = Response.json({ ...granted, mode: "mini" });
+  await assert.rejects(lookup(), /无法核对/);
+  result = Response.json({ ...granted, campus_id: "other-campus" });
+  await assert.rejects(lookup(), /无法核对/);
+  result = Response.json({ code: 10002 }, { status: 401 });
+  assert.equal(await lookup(), null);
+  result = Response.json({ revoked: true });
+  await logoutPixelAccount({ campus, principal: seat, challenge, operationId: challenge, fetchImpl });
+  assert.deepEqual(calls.pop(), ["/pixel/account/logout", { campus_id: campus, operation_id: challenge,
+    expected_principal_id: seat, expected_challenge_id: challenge }]);
+});
+
+test("standalone sign-in follows the exact host and current publication", async () => {
+  const receipt = { schema: 1, defaultCampus: "shenzhong", campuses: { shenzhong: "v5" },
+    compassNativeIngress: { host: "shenzhong.wequer.cn", browserAccountModes: ["desktop"] } };
+  const fetchImpl = async (url, options) => {
+    assert.equal(url, "/.weconq-release.json");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.cache, "no-store");
+    return Response.json(receipt);
+  };
+  const params = { origin, slug: "shenzhong", version: "v5", fetchImpl };
+  assert.deepEqual(await readPublishedBrowserModes(params), ["desktop"]);
+  assert.deepEqual(await readPublishedBrowserModes({ ...params, version: "v6" }), []);
+  assert.deepEqual(await readPublishedBrowserModes({ ...params, origin: "https://other.test" }), []);
+  assert.deepEqual(await readPublishedBrowserModes({ ...params, origin: "http://127.0.0.1:3000" }), []);
+  receipt.compassNativeIngress.browserAccountModes = ["desktop", "mini"];
+  assert.deepEqual(await readPublishedBrowserModes(params), []);
 });
 
 test("the browser rejects another campus and will not exchange an expired challenge", async () => {

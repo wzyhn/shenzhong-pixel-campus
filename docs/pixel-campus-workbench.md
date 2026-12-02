@@ -118,9 +118,15 @@ docker build --build-arg NGINX_BASE=<经批准的Nginx镜像及摘要> -t <候�
 
 导出前移除 `PIXEL_COMPASS_PRIVATE_UPSTREAM`，使用公屏和同游都已关闭的深中已核公开场景。打包加 `--compass-native-ingress`，并把 `PIXEL_COMPASS_TRUSTED_TLS_PROXIES` 设为本次实际 TLS 入口到宿主的对端 CIDR 列表，多个用逗号分隔。优先使用入口专用地址的 `/32` 或 `/128`。打包会拒绝缺少可信地址、包含开发代理或包含公开社交能力的制品。清单文件的 `compassNativeIngress.sha256` 固定该次代理配置，方便发行和回退比对。
 
-正式代理只接受 `shenzhong.wequer.cn` 下六条不带查询串的 `/pixel/account/` POST，操作为 `challenges`、`status`、`exchange`、`verify`、`cancel`、`logout`，上游固定为 `weconq-compass-api:8080`。原生检查和审批仍由 Compass API 域接收。开发二维码、URL Link 和社交沿用独立联调宿主。
+正式代理默认开放 `shenzhong.wequer.cn` 下六条不带查询串的 `/pixel/account/` POST，操作为 `challenges`、`status`、`exchange`、`verify`、`cancel`、`logout`，上游固定为 `weconq-compass-api:8080`。原生检查和审批由 Compass API 域接收。开发账号和社交沿用独立联调宿主。
 
 TLS 入口须将它核到的实际连接地址写为 `X-Forwarded-For` 最右项，并用 HTTPS 转发策略保护站点。正式网页容器的 8080 只供入口网络访问。在 Compass 的 `SERVER_TRUSTED_PROXIES` 单独登记网页容器访问 API 时的对端。上线前从不同来源验收入口追加行为、限流归属及路径白名单，用预先封存的正式入园宿主回演整镜像回退。同一签发会话须在回退宿主成功核验。正式回执、证书和业务域独立记录。
+
+### 深中独立网页登录
+
+桌面扫码和手机微信链接默认关闭。宿主打包时分别附加 `--compass-desktop-qr` 和 `--compass-mobile-url-link`，后端分别用 `COMPASS_PIXEL_ACCOUNT_DESKTOP_QR_ENABLED` 和 `COMPASS_PIXEL_ACCOUNT_MOBILE_URL_LINK_ENABLED` 配套启用。每个渠道只放行自己的同源 GET，桌面 `/pixel/account/qr/:id` 返回 PNG，手机 `/pixel/account/open/:id` 返回 303。两条路径均要求小写 UUIDv4，沿用正式代理的 Host、客户端地址、缓存及重试限制。准入渠道列在发行回执的 `compassNativeIngress.browserAccountModes`。
+
+独立网页按当前版本的发行回执在「更多」提供对应设备的登录入口。扫码或跳转后回到原浏览器，核对小程序批准的账号，再点击「继续登录」。首次兑换使用原 verifier、操作编号和 HttpOnly Cookie 核验；刷新时仅用当前校区和 Cookie 恢复桌面或手机会话。退出同时绑定已核主体和登录申请，旧页面无法注销同账号的替代会话。在小程序 WebView 仍由原生准入自动接续。公屏关闭或网页离线都可继续看公开校园，离线按访客处理。
 
 并行联调可以用 `PIXEL_PLAYER_BUILD_DIR` 指定独立的播放器构建目录。工作台与制品导出默认读取 `web/.build/pixel`。
 

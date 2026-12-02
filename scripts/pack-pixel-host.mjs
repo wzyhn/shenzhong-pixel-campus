@@ -3,18 +3,23 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { verifyShenzhongAsset } from "../web/pixel-b401.mjs";
-import { compassNativeIngressHost, compassPixelCampusID, pixelCompassNativeIngress } from "../web/pixel-compass-ingress.mjs";
+import { compassPixelCampusID } from "../web/pixel-compass-ingress.mjs";
+import { compassNativeIngressHost, pixelCompassNativeIngress } from "./pixel-compass-native-ingress.mjs";
 import { createSceneStore } from "../web/pixel-store.mjs";
 
-const [input, output, campus, expectedManifest, workbenchData, ingressMode, ...extra] = process.argv.slice(2);
+const [input, output, campus, expectedManifest, workbenchData, ...options] = process.argv.slice(2);
+const flags = new Set(options);
+const ingressMode = flags.delete("--compass-native-ingress");
+const browserAccountModes = [flags.delete("--compass-desktop-qr") ? "desktop" : null,
+  flags.delete("--compass-mobile-url-link") ? "mobile" : null].filter(Boolean);
 const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const digest = /^[a-f0-9]{64}$/;
 const fileName = /^(?:c\/[a-z0-9-]+\/index\.html|pixel-campus-offline\.js|pixel\/(?:entry\.js|player\.(?:css|js)|capture(?:\.js|-LICENSE\.txt)|scene\/[a-z0-9-]+|assets\/[a-f0-9]{64}\/(?:atlas\.png|engine\.html|avatar\.mjs)))$/;
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 if (!input || !output || !workbenchData || !slug.test(campus || "") || !digest.test(expectedManifest || "") ||
-    (ingressMode && ingressMode !== "--compass-native-ingress") || extra.length) {
-  throw new Error("用法：pack-pixel-host.mjs <公开制品目录> <新镜像构建目录> <默认校区短名> <已核对的清单 SHA256> <私有工作台数据目录> [--compass-native-ingress]");
+    flags.size || new Set(options).size !== options.length || (!ingressMode && browserAccountModes.length)) {
+  throw new Error("用法：pack-pixel-host.mjs <公开制品目录> <新镜像构建目录> <默认校区短名> <已核对的清单 SHA256> <私有工作台数据目录> [--compass-native-ingress [--compass-desktop-qr] [--compass-mobile-url-link]]");
 }
 
 const source = path.resolve(input);
@@ -30,7 +35,7 @@ if (manifest.schema !== 1 || !manifest.campuses || !manifest.files || !digest.te
 if (ingressMode && (campus !== "shenzhong" || Object.keys(manifest.campuses).length !== 1 || manifest.compassBrowserRoutes)) {
   throw new Error("正式像素入口只支持不含开发账号或社交代理的深中独立制品");
 }
-const nativeIngress = ingressMode && pixelCompassNativeIngress(process.env.PIXEL_COMPASS_TRUSTED_TLS_PROXIES);
+const nativeIngress = ingressMode && pixelCompassNativeIngress(process.env.PIXEL_COMPASS_TRUSTED_TLS_PROXIES, browserAccountModes);
 
 const files = Object.entries(manifest.files);
 if (files.some(([name, hash]) => !fileName.test(name) || !digest.test(hash))) throw new Error("公开制品包含未登记路径");
@@ -89,7 +94,8 @@ for (const name of approvedFiles.keys()) {
 const receipt = {
   schema: 1, artifactSha256: expectedManifest, nginxSha256: manifest.nginx, defaultCampus: campus,
   campuses: manifest.campuses, compassBrowserRoutes: manifest.compassBrowserRoutes,
-  ...(nativeIngress && { compassNativeIngress: { host: compassNativeIngressHost, sha256: sha256(nativeIngress) } }),
+  ...(nativeIngress && { compassNativeIngress: { host: compassNativeIngressHost, sha256: sha256(nativeIngress),
+    ...(browserAccountModes.length && { browserAccountModes }) } }),
 };
 const nginx = `pid /tmp/nginx.pid;
 error_log /dev/stderr warn;

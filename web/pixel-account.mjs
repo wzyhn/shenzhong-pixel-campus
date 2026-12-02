@@ -1,8 +1,10 @@
 const endpoint = "/pixel/account/";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const browserChallenge = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const approval = /^[a-f0-9]{32}$/;
 const phases = new Set(["pending", "approved", "denied", "cancelled", "expired", "issued"]);
-const modes = new Set(["mobile", "desktop", "mini"]);
+const browserModes = new Set(["desktop", "mobile"]);
+const modes = new Set([...browserModes, "mini"]);
 const campusId = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const terminalExchangeCodes = { 401: 10002, 404: 10004, 409: 10005 };
 
@@ -14,8 +16,25 @@ export function hasPixelAccountHandoff(path) {
   return path === endpoint + "challenges";
 }
 
+export async function readPublishedBrowserModes({ origin, slug, version, signal, fetchImpl = fetch }) {
+  const site = new URL(origin);
+  if (site.protocol !== "https:") return [];
+  const response = await fetchImpl("/.weconq-release.json", { credentials: "omit", cache: "no-store", redirect: "error", signal });
+  if (!response.ok) return [];
+  const receipt = await response.json();
+  const ingress = receipt?.compassNativeIngress;
+  const enabled = ingress?.browserAccountModes;
+  if (receipt?.schema !== 1 || receipt.defaultCampus !== slug || receipt.campuses?.[slug] !== version ||
+      ingress?.host !== site.host || !Array.isArray(enabled) || enabled.some((mode) => !browserModes.has(mode))) return [];
+  return [...new Set(enabled)];
+}
+
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function validCampus(value) {
+  return typeof value === "string" && campusId.test(value);
 }
 
 function validPrincipal(value) {
@@ -46,15 +65,30 @@ async function postPixelAccount(fetchImpl, action, body, signal) {
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
 }
 
-export async function logoutPixelAccount({ campus, principal, operationId, fetchImpl = fetch }) {
-  if (!campusId.test(campus) || !validPrincipal(principal) || !uuid.test(operationId || "")) throw new Error("当前网页账号无法核对");
+export async function lookupPixelBrowserAccount({ campus, enabledModes, signal, fetchImpl = fetch }) {
+  if (!validCampus(campus)) throw new Error("当前校区无法核对");
+  let result;
+  try { result = await postPixelAccount(fetchImpl, "verify", { campus_id: campus }, signal); }
+  catch (error) {
+    if (error.status === 401 && error.code === 10002) return null;
+    throw error;
+  }
+  if (result.campus_id !== campus || !validPrincipal(result.principal_id) || !browserChallenge.test(result.challenge_id || "") ||
+      !browserModes.has(result.mode) || Object.hasOwn(result, "token")) throw new Error("当前网页账号无法核对");
+  return enabledModes.includes(result.mode) ? { principal: result.principal_id, challenge: result.challenge_id, mode: result.mode } : null;
+}
+
+export async function logoutPixelAccount({ campus, principal, challenge, operationId, fetchImpl = fetch }) {
+  if (!validCampus(campus) || !validPrincipal(principal) || !uuid.test(operationId || "") ||
+      (challenge !== undefined && !browserChallenge.test(challenge))) throw new Error("当前网页账号无法核对");
   const result = await postPixelAccount(fetchImpl, "logout", { campus_id: campus, operation_id: operationId,
-    expected_principal_id: principal });
+    expected_principal_id: principal, ...(challenge && { expected_challenge_id: challenge }) });
   if (result.revoked !== true) throw new Error("退出结果暂时无法确认");
 }
 
 export function pixelAccountConfirmation(id, mode, approvalId, nativeReference = "") {
   if (!uuid.test(id || "") || (nativeReference && (mode !== "mini" || !isNativePixelLaunchReference(nativeReference)))) return null;
+  if (browserModes.has(mode) && !browserChallenge.test(id)) return null;
   if (mode === "desktop") return { qr: endpoint + "qr/" + id };
   if (mode === "mobile") return { href: endpoint + "open/" + id };
   if (mode === "mini" && approval.test(approvalId || "")) {
@@ -65,7 +99,7 @@ export function pixelAccountConfirmation(id, mode, approvalId, nativeReference =
 }
 
 export function createPixelAccountHandoff({ origin, campus, mode, nativeReference = "", fetchImpl = fetch, now = Date.now }) {
-  if (!campusId.test(campus) || !modes.has(mode) || (nativeReference &&
+  if (!validCampus(campus) || !modes.has(mode) || (nativeReference &&
       (mode !== "mini" || !isNativePixelLaunchReference(nativeReference)))) throw new Error("账号接续场景无效");
   const lifetime = new AbortController();
   let attempt, verifier, exchangeBody, startBody, starting, exchanging, exchangeReceipt;
@@ -89,7 +123,7 @@ export function createPixelAccountHandoff({ origin, campus, mode, nativeReferenc
     const expiry = Date.parse(data.expires_at);
     const proof = data.approved_principal;
     const confirmation = pixelAccountConfirmation(data.challenge_id, mode, data.approval_id || previous?.approvalId, nativeReference);
-    if (!uuid.test(data.challenge_id || "") || data.campus_id !== campus || data.browser_origin !== origin ||
+    if (!(mode === "mini" ? uuid : browserChallenge).test(data.challenge_id || "") || data.campus_id !== campus || data.browser_origin !== origin ||
       data.mode !== mode || !phases.has(data.state) || !Number.isFinite(expiry) || expiry > now() + 10 * 60 * 1000 ||
       (previous && (data.challenge_id !== previous.id || expiry !== previous.expiry)) ||
       Object.hasOwn(data, "token") || (data.state === "pending" && !confirmation) ||
@@ -98,7 +132,7 @@ export function createPixelAccountHandoff({ origin, campus, mode, nativeReferenc
       throw new Error("这次申请与当前校园或浏览器不匹配");
     }
     const state = now() >= expiry ? "expired" : data.state;
-    return { id: data.challenge_id, state, expiry, confirmation, approvalId: data.approval_id || previous?.approvalId,
+    return { id: data.challenge_id, mode, state, expiry, confirmation, approvalId: data.approval_id || previous?.approvalId,
       approvedId: proof?.principal_id || "", approvedName: typeof proof?.nickname === "string" ? Array.from(proof.nickname).slice(0, 24).join("") : "" };
   }
 
@@ -118,7 +152,7 @@ export function createPixelAccountHandoff({ origin, campus, mode, nativeReferenc
     if (lifetime.signal.aborted) throw new Error("这次登录已关闭");
     if (!attempt || !["approved", "issued"].includes(attempt.state)) throw new Error("请先在小程序确认账号");
     if (attempt.state === "issued") {
-      if (nativeReference && !exchangeReceipt) throw exchangeEnded();
+      if (!exchangeReceipt) throw exchangeEnded();
       return attempt.approvedId;
     }
     if (!exchangeBody && now() >= attempt.expiry) {
@@ -138,21 +172,19 @@ export function createPixelAccountHandoff({ origin, campus, mode, nativeReferenc
       }
       exchangeReceipt = requireMatchingReceipt(receipt);
     }
-    if (nativeReference) {
-      const { challenge_id, code_verifier, operation_id } = exchangeBody;
-      let receipt;
-      try { receipt = await post("verify", { challenge_id, code_verifier, operation_id }); }
-      catch (error) {
-        if (error.status === 401 && error.code === 10002) {
-          // Retry the original exchange to restore its cookie if this grant still exists.
-          exchangeReceipt = undefined;
-          throw new Error("网页会话暂未接续，可以重试");
-        }
-        if ((error.status === 404 && error.code === 10004) || (error.status === 403 && error.code === 10003)) throw exchangeEnded();
-        throw error;
+    const { challenge_id, code_verifier, operation_id } = exchangeBody;
+    let receipt;
+    try { receipt = await post("verify", { challenge_id, code_verifier, operation_id }); }
+    catch (error) {
+      if (error.status === 401 && error.code === 10002) {
+        // A manual retry reuses the original exchange and its approved principal.
+        exchangeReceipt = undefined;
+        throw new Error("网页会话暂未接续，可以重试");
       }
-      requireMatchingReceipt(receipt);
+      if ((error.status === 404 && error.code === 10004) || (error.status === 403 && error.code === 10003)) throw exchangeEnded();
+      throw error;
     }
+    requireMatchingReceipt(receipt);
     attempt = { ...attempt, state: "issued" };
     return exchangeReceipt.principal_id;
   }

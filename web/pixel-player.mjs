@@ -23,7 +23,8 @@ import { addCampusCodeToAlbumPhoto, captureBlob, makeCampusPhoto, makePoster, re
 import { campusChatKeyboardOffset, createCampusChatViewportScheduler } from "./campus-chat.mjs";
 import { campusCheckInDate, canCheckInAtStop, restoreStroll, saveStroll, strollCheckInKey,
   strollCheckInStops, strollStops, walkedIntoStop } from "./pixel-stroll.mjs";
-import { createPixelAccountHandoff, hasPixelAccountHandoff, logoutPixelAccount, pixelAccountPrincipal } from "./pixel-account.mjs";
+import { createPixelAccountHandoff, hasPixelAccountHandoff, logoutPixelAccount, lookupPixelBrowserAccount,
+  pixelAccountPrincipal, readPublishedBrowserModes } from "./pixel-account.mjs";
 import { createNativePixelHandoff } from "./pixel-native-launch.mjs";
 import { livePresenceEmotes } from "./pixel-presence.mjs";
 import { campusPoseKey, decodeCampusPose, encodeCampusPose } from "./pixel-progress.mjs";
@@ -42,6 +43,10 @@ const isLocal = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 const themes = { day: "晴", night: "夜", rain: "雨", snow: "雪" };
 const photoScrollAreas = ".panel-body,.atlas-scroll,.pixel-chat-history";
 const movementKey = /^(?:Arrow(?:Up|Down|Left|Right)|[wasd])$/i;
+const browserAccountSignal = "compass-pixel-browser-account-changed";
+const browserDeviceMode = navigator.userAgentData?.mobile || /Android|iPhone|iPad/i.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ? "mobile" : "desktop";
+const sameBrowserGrant = (first, second) => first?.principal === second?.principal && first?.challenge === second?.challenge && first?.mode === second?.mode;
 let cameraModule;
 
 function cachePublishedCampus() {
@@ -166,6 +171,12 @@ const player = (nativeLaunch) => ({
     const actionMessage = ref("");
     const accountRequest = shallowRef(null);
     const accountBusy = ref(false);
+    const accountQRFailed = ref(false);
+    const browserAccountModes = shallowRef([]);
+    const browserAccount = shallowRef(null);
+    const browserOnline = ref(navigator.onLine !== false);
+    const browserAccountNotice = ref("");
+    const browserAccountLifetime = new AbortController();
     const frame = ref(null);
     const canvas = ref(null);
     const worldInteractions = ref(null);
@@ -264,6 +275,8 @@ const player = (nativeLaunch) => ({
     let preloadCamera;
     let albumRequest = 0;
     let accountHandoff, accountTimer, accountPolling, signinReturn, logoutAttempt;
+    let browserGrant, browserCheck, browserCheckTimer, nextBrowserCheck = 0;
+    let browserRestoreLocked = false, logoutPending = false;
     let realMapReturn, mapReturnAttempt;
     const mapReturnPending = ref(false);
     let lifespan = true;
@@ -308,7 +321,7 @@ const player = (nativeLaunch) => ({
       restoreWalkingPose(storedPose() || spawnPose);
     }
 
-    function syncPoseOwner(next) {
+    function syncPoseOwner(next, preserveView = false) {
       if (next === undefined || next === poseOwner) return;
       const previous = poseOwner;
       persistPose(true);
@@ -322,6 +335,7 @@ const player = (nativeLaunch) => ({
         poseToRestore.value = saved;
         return;
       }
+      if (preserveView) return;
       selected.value = "";
       if (drawer.value) close();
       restoreWalkingPose(saved || spawnPose);
@@ -448,11 +462,32 @@ const player = (nativeLaunch) => ({
       engine?.setPeers?.(echo ? { ...snapshot, events: [...snapshot.events, echo] } : snapshot);
     }
 
+    function syncLocalAccount(pose, account, preserveView = false, refresh = false) {
+      syncPoseOwner(pose, preserveView);
+      if (routeOwner !== (account || "visitor")) {
+        routeOwner = account || "visitor";
+        openSavedRoute();
+        resetPhotoAccount();
+        joinedNotice.value = "";
+        seenRoomNotices.clear();
+        peerRoute.value = null;
+        followNotice.value = "";
+      } else if (refresh && drawer.value === "album") {
+        void refreshAlbum();
+      }
+      if (chatDraftOwner && chatDraftOwner !== account) {
+        chatDraft.value = "";
+        postAttempt = undefined;
+        chatDraftOwner = undefined;
+      }
+      if (account) chatDraftOwner = account;
+    }
+
     function updateRoom(snapshot, state) {
       const prior = room.value;
       const deciding = roomState.value === "connecting";
       const had = new Set(prior?.peers.map((peer) => peer.id) || []);
-      const verifiedOwner = state === "session-expired" ? "" : nativePrincipal;
+      const verifiedOwner = browserAccount.value?.principal || (state === "session-expired" ? "" : nativePrincipal);
       room.value = snapshot;
       roomState.value = state;
       if (state !== "connected" || prior?.viewer?.id !== snapshot.viewer?.id) {
@@ -461,7 +496,7 @@ const player = (nativeLaunch) => ({
       }
       if (state !== "connecting" && state !== "offline") {
         const owner = snapshot.viewer ? (snapshot.mode === "preview" ? "preview:" + snapshot.viewer.id : pixelAccountPrincipal(snapshot.viewer) || undefined) : null;
-        syncPoseOwner(verifiedOwner || owner);
+        syncLocalAccount(verifiedOwner || owner, verifiedOwner || snapshot.viewer?.id, false, deciding);
       }
       applyPeers();
       syncFollowMotion();
@@ -470,24 +505,6 @@ const player = (nativeLaunch) => ({
         seenRoomNotices.clear();
       }
       const after = snapshot.viewer?.id;
-      const localAccount = verifiedOwner || after;
-      if (state !== "offline" && routeOwner !== (localAccount || "visitor")) {
-        routeOwner = localAccount || "visitor";
-        openSavedRoute();
-        resetPhotoAccount();
-        joinedNotice.value = "";
-        seenRoomNotices.clear();
-        peerRoute.value = null;
-        followNotice.value = "";
-      } else if (deciding && drawer.value === "album") {
-        void refreshAlbum();
-      }
-      if (state !== "offline" && chatDraftOwner && chatDraftOwner !== localAccount) {
-        chatDraft.value = "";
-        postAttempt = undefined;
-        chatDraftOwner = undefined;
-      }
-      if (localAccount) chatDraftOwner = localAccount;
       if (state === "connected" && snapshot.mode === "live") {
         for (const notice of snapshot.notices || []) {
           if (seenRoomNotices.has(notice.id)) continue;
@@ -536,7 +553,7 @@ const player = (nativeLaunch) => ({
       if (draftCampus || (!hasChannels && !allowPreview)) {
         room.value = null;
         roomState.value = "closed";
-        if (!nativePrincipal) syncPoseOwner(null);
+        if (!nativePrincipal && !browserAccount.value) syncPoseOwner(null);
         return;
       }
       roomState.value = "connecting";
@@ -608,29 +625,122 @@ const player = (nativeLaunch) => ({
       }, false);
     }
 
+    function availableBrowserMode() {
+      if (mini || nativeHandoff || draftCampus || usingOfflineCampus.value || !browserOnline.value) return "";
+      const published = browserAccountModes.value;
+      const enabled = published.length ? published.includes(browserDeviceMode) : hasPixelAccountHandoff(room.value?.loginPath);
+      return enabled ? browserDeviceMode : "";
+    }
+
+    function setBrowserAccount(account) {
+      if (sameBrowserGrant(account, browserAccount.value)) return;
+      browserAccount.value = account;
+      syncLocalAccount(account?.principal || null, account?.principal, true);
+    }
+
+    function stopBrowserCheck() {
+      clearTimeout(browserCheckTimer);
+      browserCheck?.abort();
+      browserCheck = undefined;
+    }
+
+    function endBrowserAccount(message) {
+      browserRestoreLocked = true;
+      browserGrant = undefined;
+      stopBrowserCheck();
+      setBrowserAccount(null);
+      browserAccountNotice.value = message;
+    }
+
+    function scheduleBrowserCheck() {
+      clearTimeout(browserCheckTimer);
+      if (browserGrant && browserAccountModes.value.length && browserOnline.value && !document.hidden) {
+        browserCheckTimer = setTimeout(() => void refreshBrowserAccount(), 30000);
+      }
+    }
+
+    async function refreshBrowserAccount(force = false) {
+      const modes = browserAccountModes.value;
+      if (!modes.length || browserRestoreLocked || !browserOnline.value || document.hidden || accountHandoff || logoutPending ||
+          (!force && (browserCheck || Date.now() < nextBrowserCheck))) return;
+      stopBrowserCheck();
+      const checking = browserCheck = new AbortController();
+      nextBrowserCheck = Date.now() + 3000;
+      try {
+        const session = await lookupPixelBrowserAccount({ campus: scene.value.id, enabledModes: modes, signal: checking.signal });
+        if (checking !== browserCheck || !lifespan) return;
+        if (browserGrant && (!session || !sameBrowserGrant(browserGrant, session))) {
+          endBrowserAccount(session ? "此页面的登录已更新，请重新登录。" : "网页版登录已失效，请重新登录。");
+        } else if (session) {
+          browserGrant = session;
+          setBrowserAccount(session);
+          browserAccountNotice.value = "";
+        }
+      } catch {
+        if (checking !== browserCheck || !browserGrant) return;
+        setBrowserAccount(null);
+        browserAccountNotice.value = "暂时无法核对网页版登录";
+      } finally {
+        if (checking === browserCheck) { browserCheck = undefined; scheduleBrowserCheck(); }
+      }
+    }
+
+    async function readBrowserAccountPolicy(campus, version) {
+      if (mini || nativeHandoff || draftCampus || usingOfflineCampus.value || !browserOnline.value) return;
+      try {
+        const modes = await readPublishedBrowserModes({ origin: location.origin, slug: campus.slug, version,
+          signal: browserAccountLifetime.signal });
+        if (!lifespan) return;
+        browserAccountModes.value = modes;
+        await refreshBrowserAccount(true);
+      } catch { /* The campus can remain open for visitors when the account policy is unavailable. */ }
+    }
+
+    function notifyBrowserAccountChange() {
+      try { localStorage.setItem(browserAccountSignal, crypto.randomUUID()); } catch { /* Focus still rechecks the current grant. */ }
+    }
+
+    function browserAccountStorage(event) {
+      if (event.key !== browserAccountSignal || !browserAccountModes.value.length) return;
+      stopBrowserCheck();
+      nextBrowserCheck = 0;
+      setBrowserAccount(null);
+      void refreshBrowserAccount(true);
+    }
+
+    function suspendBrowserAccount() {
+      browserOnline.value = false;
+      stopBrowserCheck();
+      nextBrowserCheck = 0;
+      clearTimeout(accountTimer);
+      setBrowserAccount(null);
+    }
+
     function stopAccountHandoff(cancel = true) {
       clearTimeout(accountTimer);
+      if (cancel && ["approved", "issued"].includes(accountRequest.value?.state)) browserRestoreLocked = true;
       accountHandoff?.close(cancel);
       accountHandoff = undefined;
       accountRequest.value = null;
       accountBusy.value = false;
+      accountQRFailed.value = false;
     }
 
     function finishSignin() {
-      const destination = signinReturn || "chat";
+      const destination = signinReturn;
       signinReturn = undefined;
       stopAccountHandoff(false);
-      show(destination);
+      if (destination) show(destination);
+      else close();
     }
 
     function scheduleAccountStatus(delay = 2000) {
       clearTimeout(accountTimer);
       const state = accountRequest.value?.state;
-      if (!accountHandoff || accountPolling === accountHandoff || (!mini && document.hidden) || drawer.value !== "signin" ||
+      if (!accountHandoff || accountPolling === accountHandoff || !browserOnline.value || document.hidden || drawer.value !== "signin" ||
           (state !== "pending" && state !== "approved")) return;
       const untilExpiry = Math.max(0, accountRequest.value.expiry - Date.now());
-      // Some mini program WebViews keep the browser visibility flag hidden after native approval returns.
-      const next = state === "approved" ? untilExpiry : Math.min(untilExpiry, document.hidden ? Math.max(delay, 4000) : delay);
+      const next = state === "approved" ? untilExpiry : Math.min(untilExpiry, delay);
       accountTimer = setTimeout(async () => {
         const current = accountPolling = accountHandoff;
         try {
@@ -647,13 +757,12 @@ const player = (nativeLaunch) => ({
     }
 
     async function beginAccountHandoff() {
-      if (accountBusy.value || !hasPixelAccountHandoff(room.value?.loginPath)) return;
+      const mode = availableBrowserMode();
+      if (!mode || accountBusy.value || logoutPending || browserAccount.value) return;
       if (accountRequest.value && ["denied", "cancelled", "expired"].includes(accountRequest.value.state)) stopAccountHandoff(false);
       if (!accountHandoff) {
-        const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad/i.test(navigator.userAgent) ||
-          (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-        accountHandoff = createPixelAccountHandoff({ origin: location.origin, campus: scene.value.id,
-          mode: mini ? "mini" : mobile ? "mobile" : "desktop" });
+        stopBrowserCheck();
+        accountHandoff = createPixelAccountHandoff({ origin: location.origin, campus: scene.value.id, mode });
       }
       const current = accountHandoff;
       accountBusy.value = true;
@@ -666,46 +775,69 @@ const player = (nativeLaunch) => ({
     }
 
     async function confirmAccountHandoff() {
-      if (!accountHandoff || !channel || accountBusy.value) return;
+      if (!accountHandoff || !accountRequest.value || accountBusy.value || !browserOnline.value) return;
       const current = accountHandoff;
+      const { id, mode } = accountRequest.value;
       clearTimeout(accountTimer);
       accountBusy.value = true;
       actionMessage.value = "";
       try {
-        const expected = await current.exchange();
-        await channel.reload(expected, () => current === accountHandoff);
+        const principal = await current.exchange();
         if (current !== accountHandoff) return;
+        browserGrant = { principal, challenge: id, mode };
+        browserRestoreLocked = false;
+        setBrowserAccount(browserGrant);
+        browserAccountNotice.value = "";
         finishSignin();
+        notifyBrowserAccountChange();
+        scheduleBrowserCheck();
+        void channel?.reload(principal).catch(() => {});
       } catch (error) {
         if (current !== accountHandoff) return;
-        if (error.restartRequired || error.sessionExpired || error.accountSessionMismatch) stopAccountHandoff();
+        if (error.restartRequired) stopAccountHandoff();
         actionMessage.value = error.message;
       }
       finally { if (current === accountHandoff) accountBusy.value = false; }
     }
 
-    function openNativeConfirmation(page) {
-      const sdk = window.wx?.miniProgram;
-      if (!sdk?.navigateTo) { actionMessage.value = "暂时无法打开账号确认，可以继续逛校园"; return; }
-      sdk.navigateTo({ url: page, fail: () => { actionMessage.value = "暂时无法打开账号确认，可以继续逛校园"; } });
-    }
-
     async function signOutWebAccount(principal) {
-      if (!principal || principal !== pixelAccountPrincipal(room.value?.viewer) || socialBusy.value) return;
-      if (logoutAttempt?.principal !== principal) logoutAttempt = { principal, operationId: crypto.randomUUID() };
+      const active = browserAccount.value;
+      if (mini || nativeHandoff || !principal || principal !== (active?.principal || pixelAccountPrincipal(room.value?.viewer)) ||
+          (browserAccountModes.value.length && !active) || !browserOnline.value || socialBusy.value) return;
+      const challenge = active?.challenge;
+      if (logoutAttempt?.principal !== principal || logoutAttempt.challenge !== challenge) {
+        logoutAttempt = { principal, challenge, operationId: crypto.randomUUID() };
+      }
+      stopBrowserCheck();
+      logoutPending = true;
       socialBusy.value = true;
       roomNotice.value = "";
+      browserAccountNotice.value = "";
       try {
-        await channel?.leave();
         await logoutPixelAccount({ campus: scene.value.id, ...logoutAttempt });
+        if (!lifespan) return;
         channel?.endSession(principal);
+        endBrowserAccount("已退出网页版登录");
         logoutAttempt = undefined;
         roomNotice.value = "已退出网页版登录";
+        notifyBrowserAccountChange();
         void channel?.reload().catch(() => {});
       } catch (error) {
-        roomNotice.value = error.status === 409 ? "当前账号已变化，请重新核对" : error.message;
-        if (error.status === 409) void channel?.reload().catch(() => {});
-      } finally { socialBusy.value = false; }
+        if (!lifespan) return;
+        const changed = error.status === 409 || (error.status === 401 && error.code === 10002);
+        const message = changed ? "此页面的登录已更新，请重新登录。" : error.message;
+        if (changed) {
+          channel?.endSession(principal);
+          endBrowserAccount(message);
+          logoutAttempt = undefined;
+          void channel?.reload().catch(() => {});
+        }
+        roomNotice.value = browserAccountNotice.value = message;
+      } finally {
+        logoutPending = false;
+        socialBusy.value = false;
+        scheduleBrowserCheck();
+      }
     }
 
     function recalculateRoute(target) {
@@ -1149,6 +1281,7 @@ const player = (nativeLaunch) => ({
           if (!nativePrincipal) syncPoseOwner(null);
         } else {
           startRoom();
+          void readBrowserAccountPolicy(scene.value, sceneVersion);
           if (scene.value.tier !== "playable" || scene.value.capabilities.walk !== "public") cachePublishedCampus();
         }
         if (requested) {
@@ -1646,7 +1779,9 @@ const player = (nativeLaunch) => ({
       addEventListener("pageshow", resumeAccountStatus);
       addEventListener("focus", resumeAccountStatus);
       addEventListener("online", resumeAccountStatus);
+      addEventListener("offline", suspendBrowserAccount);
       addEventListener("storage", syncCheckInStorage);
+      addEventListener("storage", browserAccountStorage);
       document.addEventListener("visibilitychange", interrupt);
       document.addEventListener("visibilitychange", resumeAccountStatus);
       document.addEventListener("focusin", panelViewport.request);
@@ -1663,7 +1798,9 @@ const player = (nativeLaunch) => ({
     }
     function resumeAccountStatus() {
       nativeHandoff?.resume();
+      browserOnline.value = navigator.onLine !== false;
       scheduleAccountStatus(0);
+      void refreshBrowserAccount();
     }
     function systemThemeChanged() { if (themeMode.value === "system") setTheme(); }
     onUnmounted(() => {
@@ -1671,6 +1808,8 @@ const player = (nativeLaunch) => ({
       photoJob++;
       preloadCamera?.();
       stopAccountHandoff();
+      stopBrowserCheck();
+      browserAccountLifetime.abort();
       nativeView?.abort();
       nativeHandoff?.close();
       cancelMapReturn();
@@ -1692,10 +1831,12 @@ const player = (nativeLaunch) => ({
       removeEventListener("pagehide", cancelMapReturn);
       removeEventListener("pagehide", stopNativeEntry);
       removeEventListener("storage", syncCheckInStorage);
+      removeEventListener("storage", browserAccountStorage);
       document.removeEventListener("visibilitychange", resumeAccountStatus);
       removeEventListener("pageshow", resumeAccountStatus);
       removeEventListener("focus", resumeAccountStatus);
       removeEventListener("online", resumeAccountStatus);
+      removeEventListener("offline", suspendBrowserAccount);
       colorPreference.removeEventListener("change", systemThemeChanged);
       document.removeEventListener("focusin", panelViewport.request);
       document.removeEventListener("focusout", panelViewport.request);
@@ -1822,7 +1963,9 @@ const player = (nativeLaunch) => ({
       ];
     }
     function morePanel() {
-      return controlsPanel({
+      const account = browserAccount.value;
+      const available = availableBrowserMode();
+      const settings = controlsPanel({
         theme: themeMode.value, setTheme,
         visualZoom: viewZoom.value,
         setVisualZoom(value) { engine?.setZoom?.(value); viewZoom.value = engine?.getZoom?.() ?? null; },
@@ -1839,6 +1982,14 @@ const player = (nativeLaunch) => ({
         keepTrip: poseToRestore.value ? keepCurrentWalk : null,
         clean: toggleClean, credit: scene.value.credit || "校里校外",
       });
+      if (!available && !account && !browserAccountNotice.value) return settings;
+      return [h("section", { class: "pixel-settings-section" }, [
+        h("h2", "账号"),
+        account ? [h("p", { class: "muted", "data-pixel-private": "" }, "已登录校里校外"),
+          button("退出网页版登录", () => signOutWebAccount(account.principal), { variant: "outline", disabled: socialBusy.value })]
+          : available && button("登录校里校外", () => show("signin"), { variant: "outline", disabled: socialBusy.value }),
+        browserAccountNotice.value && h("p", { class: "muted", role: "status" }, browserAccountNotice.value),
+      ]), ...settings];
     }
 
     function outfitPanel() {
@@ -1897,7 +2048,7 @@ const player = (nativeLaunch) => ({
           : !room.value.chat ? h("p", { class: "muted" }, "这所校园暂未开放文字聊天。") : channelPanel({
         snapshot: room.value, connected: roomState.value === "connected", busy: socialBusy.value,
         offlineDraft: roomState.value === "offline" && Boolean(chatDraftOwner),
-        draft: chatDraft.value, setDraft: changeChat, send: sendChat, start: () => show("signin"),
+        draft: chatDraft.value, setDraft: changeChat, send: sendChat, start: roomSignin(),
         notice: roomNotice.value, historyRef: historyScroll,
         revoke: (message) => {
           if (window.confirm("撤回这条消息？")) void roomOp("revoke", { messageId: message.id },
@@ -1925,7 +2076,7 @@ const player = (nativeLaunch) => ({
         h("p", { class: "muted" }, room.value.presence
           ? "加入同游并公开像素位置后可发表情。" : "这所校园暂未开放同游表情。"),
         room.value.presence && button("在线名单", () => show("roster"), { variant: "outline" }),
-      ]), ...emojiPanel({ snapshot: room.value, start: () => show("signin"),
+      ]), ...emojiPanel({ snapshot: room.value, start: roomSignin(),
         emotes: live ? livePresenceEmotes : engine?.emotes || campusEmotes,
         canSend: Boolean(room.value.canWrite && interactive),
         canReact: Boolean(interactive && (live ? room.value.positionPublic : room.value.canWrite)),
@@ -1939,7 +2090,7 @@ const player = (nativeLaunch) => ({
       const principal = pixelAccountPrincipal(snapshot?.viewer);
       const signout = snapshot?.mode === "preview" ?
         () => roomOp("signout", {}, () => { chatDraft.value = ""; postAttempt = undefined; }) :
-        principal && hasPixelAccountHandoff(snapshot?.loginPath) ? () => signOutWebAccount(principal) : null;
+        !mini && principal && hasPixelAccountHandoff(snapshot?.loginPath) ? () => signOutWebAccount(principal) : null;
       const place = neighbor.value;
       const here = snapshot?.joinedPresence && snapshot.peers.length && ["southwest-gate", "wenrui-garden"].includes(place?.id)
         ? place : null;
@@ -1955,16 +2106,24 @@ const player = (nativeLaunch) => ({
         position: roomNotice.value,
         showFeed: showFeed.value, setFeed(value) { showFeed.value = value; },
         signout,
-        start: () => show("signin"), offline: roomState.value === "offline",
+        start: roomSignin(), offline: roomState.value === "offline",
       });
+    }
+
+    function roomSignin() {
+      if (!mini && (room.value?.mode === "preview" || availableBrowserMode())) return () => show("signin");
+      return null;
     }
 
     function loginPanel() {
       const state = room.value;
+      const handoff = accountRequest.value;
       return signinPanel({ snapshot: state, value: socialCode.value,
         change(value) { socialCode.value = value; }, busy: socialBusy.value, sign: signIn,
-        handoff: accountRequest.value, accountBusy: accountBusy.value, confirm: confirmAccountHandoff,
-        native: openNativeConfirmation, login: hasPixelAccountHandoff(state?.loginPath) ? beginAccountHandoff : null });
+        handoff, accountBusy: accountBusy.value || !browserOnline.value, confirm: confirmAccountHandoff,
+        login: availableBrowserMode() ? beginAccountHandoff : null,
+        qrFailed: accountQRFailed.value, onQRFail() { if (accountRequest.value?.id === handoff?.id) accountQRFailed.value = true; },
+        restart() { stopAccountHandoff(); void beginAccountHandoff(); } });
     }
 
     const panels = { chat: talkPanel, roster: playersPanel, signin: loginPanel, atlas: atlasPanel, place: placePanel, photo: photoPanel, more: morePanel, wardrobe: outfitPanel, album: albumPanel, real: realPanel };

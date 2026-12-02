@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { pixelCompassNativeIngress } from "../scripts/pixel-compass-native-ingress.mjs";
 import { contentPolicy } from "./pixel-b401.mjs";
 import { exportPixelRelease } from "./pixel-release.mjs";
-import { compassSceneCapabilities, isPixelCompassRoute, permitsPixelCompassRoute, pixelCompassNativeIngress, pixelCompassNginx,
+import { compassSceneCapabilities, isPixelCompassRoute, permitsPixelCompassRoute, pixelCompassNginx,
   pixelCompassUpstream } from "./pixel-compass-ingress.mjs";
 
 test("Compass ingress only forwards the account and registered Shenzhou room over a private service", () => {
@@ -57,6 +58,22 @@ test("formatted production native paths and TLS proxy ranges are explicitly boun
   assert.match(nginx, /proxy_set_header Host shenzhong\.wequer\.cn;/);
   assert.match(nginx, /proxy_pass_request_headers off;/);
   assert.match(nginx, /proxy_set_header X-Forwarded-For \$remote_addr;/);
+});
+
+test("compiled production confirmation routes open only the opted-in channel and lowercase v4 IDs", () => {
+  const id = "67f7506b-3332-4dd1-a9aa-04ba9b27cf0f";
+  for (const [mode, accepted, disabled] of [["desktop", "qr", "open"], ["mobile", "open", "qr"]]) {
+    const nginx = pixelCompassNativeIngress("127.0.0.10/32", [mode]);
+    const paths = [...nginx.matchAll(/^location ~ "([^"\n]+)"/gm)].map((match) => new RegExp(match[1]));
+    assert.equal(paths.length, 2);
+    const confirmation = paths[1];
+    assert.ok(confirmation.test(`/pixel/account/${accepted}/${id}`));
+    for (const invalid of [`${accepted}/${id.toUpperCase()}`, `${accepted}/${id.replace("4dd1", "5dd1")}`, `${disabled}/${id}`,
+      `${accepted}/${id}?x=1`, `${accepted}/${id}/`]) assert.ok(!confirmation.test(`/pixel/account/${invalid}`));
+    assert.match(nginx, /if \(\$request_method != GET\)/);
+    assert.match(nginx, /proxy_set_header Referer \$http_referer;/);
+    assert.match(nginx, /proxy_next_upstream off;/);
+  }
 });
 
 test("protected admission does not receive the public offline shell or entry module", async () => {

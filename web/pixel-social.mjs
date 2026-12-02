@@ -340,7 +340,7 @@ export function channelHud({ map, snapshot, state, roster, rosterEnabled, showFe
 }
 
 function accountNotice(snapshot, start) {
-  if (snapshot.viewer) return null;
+  if (snapshot.viewer || !start) return null;
   return h("div", { class: "pixel-channel-signin" }, [
     h("p", { class: "muted" }, snapshot.mode === "preview" ? "游客可看消息。发言与同游使用本机联调账号。" : "登录后查看校园公屏和参与同游。"),
     button(snapshot.mode === "preview" ? "登录联调账号" : "登录校里校外", start, { theme: "primary" }),
@@ -427,7 +427,7 @@ export function rosterPanel({ snapshot, busy, position, setVisibility, join, lea
         connected && (inRoom || snapshot?.publicRoster) ? "暂无在线同学。" : "在线名单暂不可用。"),
     snapshot?.viewer && snapshot.presence && !inRoom && h("p", { class: "muted" }, "加入后，访客可以看见你的校园昵称。位置默认隐藏。"),
     h("div", { class: "panel-actions" }, [
-      !snapshot?.viewer && (snapshot?.presence || snapshot?.loginPath) && button(snapshot.mode === "preview" ? "登录联调账号" : "登录校里校外", start,
+      start && !snapshot?.viewer && (snapshot?.presence || snapshot?.loginPath) && button(snapshot.mode === "preview" ? "登录联调账号" : "登录校里校外", start,
         { variant: "text", disabled: busy || !connected }),
       snapshot?.viewer && snapshot.presence && !inRoom && button("加入同游", join,
         { theme: "primary", disabled: busy || !connected }),
@@ -450,22 +450,23 @@ export function rosterPanel({ snapshot, busy, position, setVisibility, join, lea
   ];
 }
 
-export function signinPanel({ value, change, sign, busy, snapshot, login, accountBusy, handoff, confirm, native }) {
+export function signinPanel({ value, change, sign, busy, snapshot, login, accountBusy, handoff, confirm, qrFailed, onQRFail, restart }) {
   if (snapshot?.mode !== "preview") {
     const waiting = handoff?.state === "pending";
     const approved = handoff?.state === "approved" || handoff?.state === "issued";
-    const status = waiting ? "在小程序确认后，回到当前页面继续。" : approved
+    const target = handoff?.confirmation;
+    const waitingText = target?.qr ? "用微信扫码，确认后回到此页。" : "在小程序确认后，回到当前页面继续。";
+    const status = waiting ? (qrFailed ? "暂时无法生成登录码，可以重新发起。" : waitingText) : approved
       ? (handoff.approvedName ? handoff.approvedName + " 已确认" : "账号已确认")
       : handoff?.state === "expired" ? "这次申请已过期" : handoff ? "这次申请已结束" :
       login ? "用校里校外账号继续。" : "登录暂不可用，可以继续逛校园。";
-    const target = handoff?.confirmation;
     return [
       h("p", { class: "muted", role: "status", "data-pixel-private": approved ? "" : undefined }, status),
-      waiting && target?.qr && h("img", { class: "pixel-account-qr", src: target.qr, width: 180, height: 180,
-        alt: "微信扫码确认本次登录", "data-pixel-secret": "" }),
-      waiting && target?.href && h("a", { class: "t-button t-button--theme-primary t-button--variant-base pixel-account-link",
-        href: target.href, target: "_blank", rel: "noopener noreferrer" }, "前往微信小程序"),
-      waiting && target?.page && button("使用小程序账号", () => native(target.page), { theme: "primary" }),
+      waiting && target?.qr && !qrFailed && h("img", { class: "pixel-account-qr", src: target.qr, width: 180, height: 180,
+        alt: "微信扫码确认本次登录", "data-pixel-secret": "", onError: onQRFail }),
+      waiting && target?.qr && qrFailed && login && button("重新发起", restart, { theme: "primary", disabled: accountBusy }),
+      waiting && target?.href && button("前往微信小程序", undefined, { class: "pixel-account-link", theme: "primary",
+        href: target.href, target: "_blank", rel: "noopener noreferrer", disabled: accountBusy }),
       approved && button("继续登录", confirm, { theme: "primary", disabled: accountBusy }),
       !waiting && !approved && login && button(handoff ? "重新发起" : "开始登录", login, { theme: "primary", disabled: accountBusy }),
     ];
