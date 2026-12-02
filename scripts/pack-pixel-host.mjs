@@ -3,16 +3,18 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { verifyShenzhongAsset } from "../web/pixel-b401.mjs";
+import { compassNativeIngressHost, compassPixelCampusID, pixelCompassNativeIngress } from "../web/pixel-compass-ingress.mjs";
 import { createSceneStore } from "../web/pixel-store.mjs";
 
-const [input, output, campus, expectedManifest, workbenchData] = process.argv.slice(2);
+const [input, output, campus, expectedManifest, workbenchData, ingressMode, ...extra] = process.argv.slice(2);
 const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const digest = /^[a-f0-9]{64}$/;
 const fileName = /^(?:c\/[a-z0-9-]+\/index\.html|pixel-campus-offline\.js|pixel\/(?:entry\.js|player\.(?:css|js)|capture(?:\.js|-LICENSE\.txt)|scene\/[a-z0-9-]+|assets\/[a-f0-9]{64}\/(?:atlas\.png|engine\.html|avatar\.mjs)))$/;
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
-if (!input || !output || !workbenchData || !slug.test(campus || "") || !digest.test(expectedManifest || "")) {
-  throw new Error("用法：pack-pixel-host.mjs <公开制品目录> <新镜像构建目录> <默认校区短名> <已核对的清单 SHA256> <私有工作台数据目录>");
+if (!input || !output || !workbenchData || !slug.test(campus || "") || !digest.test(expectedManifest || "") ||
+    (ingressMode && ingressMode !== "--compass-native-ingress") || extra.length) {
+  throw new Error("用法：pack-pixel-host.mjs <公开制品目录> <新镜像构建目录> <默认校区短名> <已核对的清单 SHA256> <私有工作台数据目录> [--compass-native-ingress]");
 }
 
 const source = path.resolve(input);
@@ -25,6 +27,10 @@ if (manifest.schema !== 1 || !manifest.campuses || !manifest.files || !digest.te
     Object.entries(manifest.campuses).some(([name, version]) => !slug.test(name) || !/^v[1-9][0-9]*$/.test(version))) {
   throw new Error("公开制品清单格式或默认校区无效");
 }
+if (ingressMode && (campus !== "shenzhong" || Object.keys(manifest.campuses).length !== 1 || manifest.compassBrowserRoutes)) {
+  throw new Error("正式像素入口只支持不含开发账号或社交代理的深中独立制品");
+}
+const nativeIngress = ingressMode && pixelCompassNativeIngress(process.env.PIXEL_COMPASS_TRUSTED_TLS_PROXIES);
 
 const files = Object.entries(manifest.files);
 if (files.some(([name, hash]) => !fileName.test(name) || !digest.test(hash))) throw new Error("公开制品包含未登记路径");
@@ -57,6 +63,10 @@ for (const [name, version] of Object.entries(manifest.campuses)) {
   if (publication.version !== version || publication.scene?.slug !== name) throw new Error("场景与公开制品清单不符：" + name);
   const checked = await store.public(publication.scene.id, { forExport: true, version });
   if (!isDeepStrictEqual(checked.scene, publication.scene)) throw new Error("场景与当前获准的公开版本不符：" + name);
+  if (nativeIngress && (checked.scene.id !== compassPixelCampusID ||
+      checked.scene.capabilities.chat === "public" || checked.scene.capabilities.presence === "public")) {
+    throw new Error("正式像素入口需要深中公开场景，且场景未开放公屏和同游");
+  }
   approvedCampuses.add("c/" + name + "/index.html");
   approvedCampuses.add("pixel/scene/" + name);
   const { assetSet, engine } = checked.scene;
@@ -79,6 +89,7 @@ for (const name of approvedFiles.keys()) {
 const receipt = {
   schema: 1, artifactSha256: expectedManifest, nginxSha256: manifest.nginx, defaultCampus: campus,
   campuses: manifest.campuses, compassBrowserRoutes: manifest.compassBrowserRoutes,
+  ...(nativeIngress && { compassNativeIngress: { host: compassNativeIngressHost, sha256: sha256(nativeIngress) } }),
 };
 const nginx = `pid /tmp/nginx.pid;
 error_log /dev/stderr warn;
@@ -103,7 +114,7 @@ http {
       alias /srv/pixel/release.json;
     }
     location / { try_files $uri =404; }
-    include /srv/pixel/pixel-nginx.inc;
+${nativeIngress ? "    include /srv/pixel/compass-native-ingress.inc;\n" : ""}    include /srv/pixel/pixel-nginx.inc;
   }
 }
 `;
@@ -112,7 +123,7 @@ FROM \${NGINX_BASE}
 LABEL cn.wequer.pixel.artifact-sha256=${expectedManifest}
 COPY web/ /srv/pixel/web/
 COPY release.json pixel-nginx.inc /srv/pixel/
-COPY nginx.conf /etc/nginx/nginx.conf
+${nativeIngress ? "COPY compass-native-ingress.inc /srv/pixel/\n" : ""}COPY nginx.conf /etc/nginx/nginx.conf
 USER 101:101
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO /dev/null http://127.0.0.1:8080/.weconq-release.json || exit 1
@@ -130,5 +141,6 @@ await Promise.all([
   writeFile(path.join(target, "nginx.conf"), nginx, { flag: "wx" }),
   writeFile(path.join(target, "pixel-nginx.inc"), include, { flag: "wx" }),
   writeFile(path.join(target, "Dockerfile"), dockerfile, { flag: "wx" }),
+  ...(nativeIngress ? [writeFile(path.join(target, "compass-native-ingress.inc"), nativeIngress, { flag: "wx" })] : []),
 ]);
 console.log(JSON.stringify(receipt));

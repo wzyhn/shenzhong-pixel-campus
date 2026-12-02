@@ -7,7 +7,8 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { contentPolicy } from "./pixel-b401.mjs";
 import { exportPixelRelease } from "./pixel-release.mjs";
-import { compassSceneCapabilities, isPixelCompassRoute, permitsPixelCompassRoute, pixelCompassNginx, pixelCompassUpstream } from "./pixel-compass-ingress.mjs";
+import { compassSceneCapabilities, isPixelCompassRoute, permitsPixelCompassRoute, pixelCompassNativeIngress, pixelCompassNginx,
+  pixelCompassUpstream } from "./pixel-compass-ingress.mjs";
 
 test("Compass ingress only forwards the account and registered Shenzhou room over a private service", () => {
   for (const route of ["/pixel/account/challenges", "/pixel/account/verify", "/pixel/account/qr/90e89ba3-fe56-4ba0-b39a-96b59e252002",
@@ -39,6 +40,23 @@ test("a released walk-only Compass campus can verify an account without exposing
   assert.doesNotMatch(nginx, /social\//);
   assert.equal(permitsPixelCompassRoute("/pixel/account/verify", compassSceneCapabilities({ id: "unrelated-campus" })), false);
   assert.equal(permitsPixelCompassRoute("/pixel/account/verify", compassSceneCapabilities()), false);
+});
+
+test("formatted production native paths and TLS proxy ranges are explicitly bounded", () => {
+  for (const invalid of [undefined, "", "0.0.0.0/0", "::/0", "12.34.56.78", "127.0.0.10/33", "::1/129",
+    "fe80::1%eth0/128", "127.0.0.1/32;", "127.0.0.1/32,", "ingress/32"]) {
+    assert.throws(() => pixelCompassNativeIngress(invalid), /受信任 TLS 代理 CIDR/);
+  }
+  const nginx = pixelCompassNativeIngress("192.0.2.25/32, 2001:db8::a/128,192.0.2.25/32");
+  assert.deepEqual(nginx.match(/^set_real_ip_from .+;$/gm), ["set_real_ip_from 192.0.2.25/32;", "set_real_ip_from 2001:db8::a/128;"]);
+  const locations = [...nginx.matchAll(/^location ~ "([^"\n]+)"/gm)].map((match) => match[1]);
+  assert.deepEqual(locations, ["^/pixel/account/(?:challenges|status|exchange|verify|cancel|logout)$"]);
+  assert.match(nginx, /if \(\$request_uri != \$uri\)/);
+  assert.match(nginx, /if \(\$request_method != POST\)/);
+  assert.match(nginx, /set \$compass_native_upstream http:\/\/weconq-compass-api:8080;/);
+  assert.match(nginx, /proxy_set_header Host shenzhong\.wequer\.cn;/);
+  assert.match(nginx, /proxy_pass_request_headers off;/);
+  assert.match(nginx, /proxy_set_header X-Forwarded-For \$remote_addr;/);
 });
 
 test("protected admission does not receive the public offline shell or entry module", async () => {
