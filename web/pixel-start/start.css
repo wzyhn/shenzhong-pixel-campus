@@ -1,0 +1,80 @@
+:root {
+  color-scheme: dark;
+  --background: #101813;
+  --text: #edf4eb;
+  --muted: #adbeaf;
+  --line: #344037;
+  --accent: #c5ee9d;
+  --panel: #18231c;
+  font: 100%/1.6 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  background: var(--background);
+  color: var(--text);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: inherit; text-decoration: none; }
+button, textarea { font: inherit; }
+button { cursor: pointer; }
+a:focus-visible, button:focus-visible, textarea:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 5px;
+}
+.wrap { width: min(100% - 3rem, 72rem); margin-inline: auto; }
+.site-header, .site-header nav { display: flex; align-items: center; }
+.site-header { min-height: 4.5rem; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.site-header nav { gap: clamp(1rem, 3vw, 2rem); color: var(--muted); font-size: .9375rem; }
+.site-header a:hover, .text-link:hover, figcaption a:hover { color: var(--accent); }
+.wordmark { display: flex; align-items: baseline; gap: .6rem; font-weight: 750; white-space: nowrap; }
+.wordmark span { font-size: .875rem; font-weight: 500; color: var(--muted); }
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, .95fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(2.5rem, 6vw, 6rem);
+  padding-block: clamp(3.5rem, 9vw, 7.25rem);
+}
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(2.5rem, 5.35vw, 4.875rem); line-height: 1.09; letter-spacing: -.055em; }
+h2 { font-size: clamp(1.75rem, 3vw, 2.5rem); line-height: 1.25; letter-spacing: -.045em; }
+h3 { font-size: 1.1875rem; line-height: 1.4; }
+p { color: var(--muted); }
+.hero-copy p { max-width: 28rem; margin-top: 1.45rem; font-size: 1.0625rem; }
+.hero-actions, .prompt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; margin-top: 1.5rem; }
+.action {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 2.8rem;
+  padding: .5rem 1.05rem; border: 1px solid var(--line); border-radius: .5rem;
+  color: var(--text); background: var(--panel); font-weight: 650;
+}
+.action:hover { border-color: var(--accent); }
+.action-primary { background: var(--accent); color: #172218; border-color: var(--accent); }
+.action-primary:hover { background: #e0ffbd; }
+.hero-image { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: .65rem; overflow: hidden; }
+.hero-image img { display: block; width: 100%; height: auto; aspect-ratio: 3 / 2; object-fit: cover; }
+figcaption { padding: .65rem .9rem; font-size: .9rem; color: var(--muted); }
+.section { padding-block: clamp(2.5rem, 6vw, 4rem); border-top: 1px solid var(--line); scroll-margin-top: .75rem; }
+.work-list, .start { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1.25rem, 5vw, 4rem); }
+.work-list { margin-top: 1.4rem; }
+.work-list article { padding: 1.25rem; background: var(--panel); border: 1px solid var(--line); border-radius: .65rem; }
+.section p { margin-top: .68rem; }
+.text-link { display: inline-block; color: var(--accent); margin-top: .8rem; text-decoration: underline; text-underline-offset: .22em; }
+.prompt, .terminal { background: var(--panel); border: 1px solid var(--line); border-radius: .65rem; padding: 1rem; }
+.prompt label, summary { display: block; font-weight: 650; }
+summary { display: list-item; cursor: pointer; }
+.prompt textarea {
+  display: block; width: 100%; resize: vertical; min-height: 8.5rem; padding: .7rem; margin-top: .65rem;
+  color: var(--text); background: var(--background); border: 1px solid var(--line); border-radius: .4rem;
+}
+.prompt-actions { margin-top: .75rem; }
+.prompt-actions p { margin: 0; font-size: .9rem; }
+.note { font-size: .9rem; }
+pre { padding: .75rem; background: var(--background); border-radius: .4rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.site-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .55rem 2rem; padding-block: 1.5rem 2.2rem; border-top: 1px solid var(--line); font-size: .875rem; }
+
+@media (max-width: 45rem) {
+  .wrap { width: calc(100% - 2rem); }
+  .hero, .work-list, .start { grid-template-columns: 1fr; }
+  .site-header { min-height: 3.8rem; }
+  .hero { gap: 1.65rem; padding-block: 2.7rem; }
+  .hero-copy p { margin-top: 1rem; }
+}

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="给 AI 一句想法和校园素材，做出一个能在浏览器里逛的像素校园。">
+    <title>做一座像素校园 · 校里校外</title>
+    <link rel="stylesheet" href="/create/start.css">
+    <script type="module" src="/create/start.mjs"></script>
+  </head>
+  <body>
+    <header class="site-header wrap">
+      <a class="wordmark" href="/create" aria-label="校里校外 · 像素校园首页">校里校外<span>像素校园</span></a>
+      <nav aria-label="页面导航">
+        <a href="#works">作品</a>
+        <a href="https://github.com/wzyhn/shenzhong-pixel-campus">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero wrap" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">和 AI 一起做<br>一座像素校园</h1>
+          <p>给 AI 一张草图、几张获准使用的照片，或一个已有作品。从校门到操场，先做一段能逛的校园。只发独立网页也可以。</p>
+          <div class="hero-actions">
+            <a class="action action-primary" href="#start">开始做校园</a>
+            <a class="action" href="#works">看作品</a>
+          </div>
+        </div>
+        <figure class="hero-image">
+          <img src="/create/example.png" width="960" height="640" alt="合成样例全图，点位分别对应校门、操场和图书馆">
+          <figcaption><a href="/c/workbench-fixture">校园样例 · 可试玩</a></figcaption>
+        </figure>
+      </section>
+
+      <section id="works" class="section wrap" aria-labelledby="works-title">
+        <h2 id="works-title">先逛一圈</h2>
+        <div class="work-list">
+          <article>
+            <h3>河北深州市中学</h3>
+            <p>从西南门走进文瑞苑。像素校园原作由 Re 制作，网页入口由原站提供。</p>
+            <a class="text-link" href="https://shenzhong-1b2.pages.dev/">打开深中原作</a>
+          </article>
+          <article>
+            <h3>校园样例</h3>
+            <p>用合成校区试走校园主路，打开图书馆地点卡，再把样例当作第一次创作的起点。</p>
+            <a class="text-link" href="/c/workbench-fixture">打开本机可玩样例</a>
+          </article>
+        </div>
+      </section>
+
+      <section id="start" class="section wrap start" aria-labelledby="start-title">
+        <div>
+          <h2 id="start-title">从一句话开始</h2>
+          <p>把这段话交给手头的 AI。先确认校区和图像使用范围，再一起决定哪几处最值得先做。</p>
+          <p>已经在本机启动工程的作者可以直接打开工作台，用启动时显示的凭据编辑。</p>
+          <a class="text-link" href="/pixel-workbench">打开本机工作台</a>
+        </div>
+        <div class="prompt">
+          <label for="creator-prompt">给 AI 的创作提示词</label>
+          <textarea id="creator-prompt" rows="8" readonly>我想给【学校和校区／年代】做一个可以独立打开的 2D 像素校园。我有【草图、已获准使用的照片或已有项目】。请先查看创作指南和可运行样例，帮我做一段可点或可走的预览，标出地点、可走路线和素材来源。已经能做的先做，待确认的事实和素材许可列给我。我打算先发网页。</textarea>
+          <div class="prompt-actions">
+            <button id="copy-prompt" type="button" class="action action-primary">复制提示词</button>
+            <p id="copy-status" role="status"></p>
+          </div>
+        </div>
+      </section>
+
+      <section id="guide" class="section wrap start" aria-labelledby="guide-title">
+        <div>
+          <h2 id="guide-title">准备你的第一版</h2>
+          <p>保留样例来测试操作。真实作品请新建校区，有权使用的底图再导入，按资料分别标记地点、道路和开放范围。</p>
+          <a class="text-link" href="https://github.com/wzyhn/shenzhong-pixel-campus/issues">查看问题与贡献讨论</a>
+          <p class="note">在 GitHub 提交建议需登录。受限素材和私人信息请保留在自己的工作台。</p>
+        </div>
+        <details class="terminal">
+          <summary>在本机运行样例</summary>
+          <p>在包含新版创作工具的工程目录中运行以下命令。需要 Node.js 22。</p>
+          <pre><code>npm ci --prefix web --ignore-scripts
+node web/pixel-build.mjs
+node scripts/pixel-campus.mjs init-example .build/pixel-author-example
+node scripts/pixel-campus.mjs serve .build/pixel-author-example 4383</code></pre>
+          <p>打开终端输出的介绍页。确认地图能走，再从工作台保存一版自己的草稿。</p>
+        </details>
+      </section>
+    </main>
+
+    <footer class="wrap site-footer">
+      <p>校里校外 · 像素校园</p>
+      <p>独立网页可先完成。接入小程序时，再核对校区、素材许可和已开放功能。</p>
+    </footer>
+  </body>
+</html>
