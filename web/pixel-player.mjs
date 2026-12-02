@@ -452,6 +452,7 @@ const player = (nativeLaunch) => ({
       const prior = room.value;
       const deciding = roomState.value === "connecting";
       const had = new Set(prior?.peers.map((peer) => peer.id) || []);
+      const verifiedOwner = state === "session-expired" ? "" : nativePrincipal;
       room.value = snapshot;
       roomState.value = state;
       if (state !== "connected" || prior?.viewer?.id !== snapshot.viewer?.id) {
@@ -460,7 +461,7 @@ const player = (nativeLaunch) => ({
       }
       if (state !== "connecting" && state !== "offline") {
         const owner = snapshot.viewer ? (snapshot.mode === "preview" ? "preview:" + snapshot.viewer.id : pixelAccountPrincipal(snapshot.viewer) || undefined) : null;
-        syncPoseOwner(owner);
+        syncPoseOwner(verifiedOwner || owner);
       }
       applyPeers();
       syncFollowMotion();
@@ -469,8 +470,9 @@ const player = (nativeLaunch) => ({
         seenRoomNotices.clear();
       }
       const after = snapshot.viewer?.id;
-      if (state !== "offline" && routeOwner !== (after || "visitor")) {
-        routeOwner = after || "visitor";
+      const localAccount = verifiedOwner || after;
+      if (state !== "offline" && routeOwner !== (localAccount || "visitor")) {
+        routeOwner = localAccount || "visitor";
         openSavedRoute();
         resetPhotoAccount();
         joinedNotice.value = "";
@@ -480,12 +482,12 @@ const player = (nativeLaunch) => ({
       } else if (deciding && drawer.value === "album") {
         void refreshAlbum();
       }
-      if (state !== "offline" && chatDraftOwner && chatDraftOwner !== after) {
+      if (state !== "offline" && chatDraftOwner && chatDraftOwner !== localAccount) {
         chatDraft.value = "";
         postAttempt = undefined;
         chatDraftOwner = undefined;
       }
-      if (after) chatDraftOwner = after;
+      if (localAccount) chatDraftOwner = localAccount;
       if (state === "connected" && snapshot.mode === "live") {
         for (const notice of snapshot.notices || []) {
           if (seenRoomNotices.has(notice.id)) continue;
@@ -527,10 +529,13 @@ const player = (nativeLaunch) => ({
 
     function startRoom() {
       channel?.stop();
+      channel = undefined;
       const current = scene.value;
       const hasChannels = current.capabilities.chat === "public" || current.capabilities.presence === "public";
       const allowPreview = isLocal && !nativePrincipal;
       if (draftCampus || (!hasChannels && !allowPreview)) {
+        room.value = null;
+        roomState.value = "closed";
         if (!nativePrincipal) syncPoseOwner(null);
         return;
       }
@@ -1113,9 +1118,11 @@ const player = (nativeLaunch) => ({
           nativePrincipal = principal;
           routeOwner = poseOwner = principal;
         }
+        // Keep protected admissions off the older public cache key and its worker.
+        const sceneURL = "/pixel/scene/" + slug + (nativeHandoff ? "?compassEntry=1" : "");
         const response = draftCampus ? await fetch("/pixel-workbench/api/" + draftCampus + "?preview=1", {
           headers: { Authorization: "Bearer " + (sessionStorage.getItem("compass-pixel-workbench") || "") },
-        }) : await fetch("/pixel/scene/" + slug, nativeHandoff ? { credentials: "omit" } : undefined);
+        }) : await fetch(sceneURL, nativeHandoff ? { credentials: "omit", cache: "no-store" } : undefined);
         if (!response.ok) throw new Error(draftCampus ? "请从工作台打开这个校区的草稿" : "没有找到这所校园");
         const payload = await response.json();
         if (draftCampus) {
@@ -1127,9 +1134,11 @@ const player = (nativeLaunch) => ({
         if (nativeHandoff && (payload.scene?.id !== nativeLaunch.campus || payload.scene?.slug !== slug)) {
           throw new Error("校区资料与这次入园不匹配");
         }
+        const offlineScene = response.headers.get("X-Campus-Offline") === "1";
+        if (nativeHandoff && offlineScene) throw new Error("请联网后重新进入校园");
         scene.value = payload.scene;
         compassPlaces.value = draftCampus ? {} : payload.placeFacts?.places || {};
-        usingOfflineCampus.value = response.headers.get("X-Campus-Offline") === "1";
+        usingOfflineCampus.value = offlineScene;
         sceneVersion = payload.version || "draft";
         openSavedRoute();
         document.documentElement.style.setProperty("--campus", scene.value.theme);

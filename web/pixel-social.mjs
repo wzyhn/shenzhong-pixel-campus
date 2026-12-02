@@ -28,7 +28,7 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
   } });
 
   function approve(payload) {
-    if (payload?.campus !== scene.id || !(payload.mode === "live" || (allowPreview && payload.mode === "preview"))) return empty;
+    if (payload?.campus !== scene.id || !(payload.mode === "live" || (allowPreview && !requiredPrincipal && payload.mode === "preview"))) return empty;
     const scoped = payload.mode === "live" ? { ...payload,
       chat: payload.chat === true && capabilities.chat === "public",
       presence: payload.presence === true && capabilities.presence === "public",
@@ -62,7 +62,7 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
       if (target !== path && result.status === 404 && allowPreview) {
         result = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: timeout.signal });
       }
-      if (result.status === 404 && !body) return empty;
+      if (result.status === 404 && !body) return null;
       const payload = await result.json().catch(() => null);
       if (!result.ok) {
         const reason = payload?.data?.reason;
@@ -73,6 +73,7 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
         error.sessionExpired = result.status === 401 && body?.action !== "signin";
         throw error;
       }
+      if (!body && payload?.campus === scene.id && payload.mode === "closed") return null;
       return approve(payload);
     } finally { activeRequest = undefined; clearTimeout(timer); controller.signal.removeEventListener("abort", cancel); }
   }
@@ -84,7 +85,7 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
     lastStatus = status;
     if (previousViewer && previousViewer !== pixelAccountPrincipal(data.viewer)) void livePresence.leave();
     if (data.mode === "live" && data.presence && status === "connected") latest = { ...data, ...livePresence.state };
-    update({ ...latest, publicRoster: status === "offline" ? null : publicRoster }, status);
+    update({ ...latest, publicRoster: status === "connected" ? publicRoster : null }, status);
   }
 
   async function readRoster() {
@@ -143,15 +144,17 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
       if (liveMutation && (!principal || pixelAccountPrincipal(latest.viewer) !== principal)) throw new Error("当前网页账号已切换");
       const heartbeat = body?.action === "heartbeat";
       if (heartbeat && body.tab !== tab) return latest;
-      const data = await request(liveMutation ? { ...body, expected_principal_id: principal } : body).catch((error) => {
+      const result = await request(liveMutation ? { ...body, expected_principal_id: principal } : body).catch((error) => {
         if (isCurrent() && error.sessionExpired && (requiredPrincipal || latest.viewer || latest.mode === "live")) endSession();
         throw error;
       });
       if (!isCurrent()) throw new Error("本次登录已结束");
       if (controller.signal.aborted || revision !== networkRevision) throw new Error("网络已断开，请重试");
       if (heartbeat && body.tab !== tab) return latest;
+      const data = result ?? empty;
       const receivedPrincipal = pixelAccountPrincipal(data.viewer);
-      if (requiredPrincipal && (data.mode !== "live" || receivedPrincipal !== requiredPrincipal)) {
+      // Missing or disabled social routes carry no assertion about the account.
+      if (requiredPrincipal && result !== null && (data.mode !== "live" || receivedPrincipal !== requiredPrincipal)) {
         endSession();
         throw Object.assign(new Error("网页会话已切换"), { sessionExpired: true });
       }

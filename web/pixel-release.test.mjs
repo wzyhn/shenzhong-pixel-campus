@@ -61,6 +61,7 @@ test("protected admission does not receive the public offline shell or entry mod
   }
   const protectedPath = "/c/shenzhong/p/southwest-gate?host=mini&compassEntry=1";
   assert.equal(intercept(protectedPath, "navigate"), undefined);
+  assert.equal(intercept("/pixel/scene/shenzhong?compassEntry=1", "cors", origin + protectedPath), undefined);
   await assert.rejects(intercept("/pixel/entry.js", "cors", origin + protectedPath), networkUnavailable);
   assert.equal(cacheReads, 0);
   assert.equal((await intercept("/c/shenzhong/p/southwest-gate?host=mini", "navigate")).status, 503);
