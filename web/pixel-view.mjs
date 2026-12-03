@@ -13,9 +13,10 @@ import Smile from "tdesign-icons-vue-next/esm/components/smile.js";
 import Peers from "tdesign-icons-vue-next/esm/components/usergroup.js";
 import Check from "tdesign-icons-vue-next/esm/components/check.js";
 import Info from "tdesign-icons-vue-next/esm/components/info-circle.js";
+import ImageIcon from "tdesign-icons-vue-next/esm/components/image.js";
 
 const icons = { back: Arrow, camera: Camera, close: Close, edit: Edit, location: Location, map: MapIcon, more: More, share: Share,
-  chat: Chat, smile: Smile, peers: Peers, check: Check, info: Info };
+  chat: Chat, smile: Smile, peers: Peers, check: Check, info: Info, image: ImageIcon };
 
 export function button(label, onClick, options = {}) {
   const { icon, iconOnly = false, ariaLabel = label, ...props } = options;

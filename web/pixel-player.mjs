@@ -129,7 +129,7 @@ function miniProgramReturn(api, method, target, signal) {
 }
 
 function allowsCampusShutter(panel) {
-  return panel !== "photo" && panel !== "signin";
+  return panel !== "photo" && panel !== "share" && panel !== "signin";
 }
 
 function getPlace(scene, id) {
@@ -201,6 +201,9 @@ const player = (nativeLaunch) => ({
     const hideIdentity = ref(false);
     const cameraError = ref("");
     const renderingPhoto = ref(false);
+    const shareTarget = shallowRef(null);
+    const shareBusy = ref(false);
+    const manualShareLink = ref("");
     const photos = shallowRef([]);
     const albumLoading = ref(false);
     const albumPreview = shallowRef(null);
@@ -1027,7 +1030,7 @@ const player = (nativeLaunch) => ({
             openPlace(place.id, { fromWorld: true });
             realMap(place);
           } },
-          !draftCampus && { text: "分享", icon: "share", run: () => share(place, announceWorldAction) },
+          !draftCampus && { text: "分享", icon: "share", run: () => openShare(place) },
         ].filter(Boolean);
       }
       return [
@@ -1404,6 +1407,10 @@ const player = (nativeLaunch) => ({
     }
 
     function close(returnToAtlas = true) {
+      if (drawer.value === "share") {
+        closeShare();
+        return;
+      }
       shutter?.abort();
       photoJob++;
       renderingPhoto.value = false;
@@ -1547,17 +1554,26 @@ const player = (nativeLaunch) => ({
         if (job === photoJob) renderingPhoto.value = false;
       }
     }
-    function restoreCameraPanel() {
-      const previous = photoReturn;
-      photoReturn = undefined;
+    function snapshotPanel(panel) {
+      return panel && { panel, message: actionMessage.value,
+        offsets: [...document.querySelectorAll(photoScrollAreas)].map(({ scrollLeft, scrollTop }) => ({ left: scrollLeft, top: scrollTop })),
+      };
+    }
+    function restorePanelSnapshot(previous) {
       drawer.value = previous.panel;
       actionMessage.value = previous.message;
       void nextTick(() => {
+        if (drawer.value !== previous.panel) return;
         document.querySelectorAll(photoScrollAreas).forEach((element, index) => {
           const offset = previous.offsets[index];
           if (offset) element.scrollTo(offset.left, offset.top);
         });
       });
+    }
+    function restoreCameraPanel() {
+      const previous = photoReturn;
+      photoReturn = undefined;
+      restorePanelSnapshot(previous);
     }
     function localOwner() {
       const realm = draftCampus ? "draft" : "public";
@@ -1578,6 +1594,7 @@ const player = (nativeLaunch) => ({
       } finally { if (ticket === albumRequest) albumLoading.value = false; }
     }
     function resetPhotoAccount() {
+      if (drawer.value === "share" && shareTarget.value?.picture) closeShare();
       shutter?.abort();
       photoJob++;
       albumRequest++;
@@ -1597,10 +1614,7 @@ const player = (nativeLaunch) => ({
       pauseFollowMotion();
       const owner = localOwner();
       const viewedPlace = originalPanel === "place" ? picked() : null;
-      const previous = originalPanel && {
-        panel: originalPanel, message: actionMessage.value,
-        offsets: [...document.querySelectorAll(photoScrollAreas)].map(({ scrollLeft, scrollTop }) => ({ left: scrollLeft, top: scrollTop })),
-      };
+      const previous = snapshotPanel(originalPanel);
       cameraError.value = "";
       try {
         const camera = await loadCamera();
@@ -1679,19 +1693,100 @@ const player = (nativeLaunch) => ({
         if (current()) actionMessage.value = "这张照片暂时只能在本机相册查看";
       } finally { albumSaving.value = ""; }
     }
-    async function sharePhoto() {
-      const file = photoFile();
-      if (!file || !navigator.canShare?.({ files: [file] })) return;
-      try { await navigator.share({ title: scene.value.schoolName, files: [file] }); }
-      catch (error) { if (error.name !== "AbortError") actionMessage.value = "图片分享失败，可先保存图片"; }
+    function openShare(place, picture = null) {
+      if (draftCampus || shareTarget.value) return;
+      const campus = scene.value;
+      const panelSnapshot = snapshotPanel(drawer.value);
+      cancelMapReturn();
+      shareTarget.value = { campus, place, picture, panelSnapshot, url: shareLink(campus, place),
+        title: place?.name || campus.schoolName };
+      manualShareLink.value = "";
+      show("share");
     }
-    async function share(place, feedback = (message) => { actionMessage.value = message; }) {
-      if (draftCampus) return;
-      const url = shareLink(scene.value, place);
+    function closeShare() {
+      const target = shareTarget.value;
+      shareTarget.value = null;
+      shareBusy.value = false;
+      if (!target?.panelSnapshot) {
+        drawer.value = null;
+        const focus = lastPanelFocus;
+        lastPanelFocus = null;
+        void nextTick(() => { if (!drawer.value && focus?.isConnected) focus.focus(); });
+        return;
+      }
+      restorePanelSnapshot(target.panelSnapshot);
+    }
+    async function shareTo(channel) {
+      const target = shareTarget.value;
+      if (!target || shareBusy.value) return;
+      const current = () => lifespan && shareTarget.value === target;
+      manualShareLink.value = "";
+      actionMessage.value = "";
+      shareBusy.value = true;
       try {
-        if (navigator.share) await navigator.share({ title: place?.name || scene.value.schoolName, url });
-        else { await navigator.clipboard.writeText(url); feedback("已复制地点链接"); }
-      } catch (error) { if (error.name !== "AbortError") feedback(url); }
+        if (mini) {
+          const api = await miniProgramBridge("navigateTo");
+          if (!current()) return;
+          const parameters = new URLSearchParams({ campus: target.campus.id, channel });
+          if (target.place) parameters.set("place", target.place.id);
+          await new Promise((resolve, reject) => api.navigateTo({
+            url: "/subpackages/pixel-web/pages/share/index?" + parameters, success: resolve, fail: reject,
+          }));
+          return;
+        }
+        if (channel === "timeline") {
+          await buildSharePoster("保存海报后，可在微信朋友圈发布。");
+          return;
+        }
+        if (navigator.share) {
+          const file = target.picture && photoFile();
+          if (file && navigator.canShare?.({ files: [file] })) {
+            await navigator.share({ title: target.title, files: [file] });
+          } else await navigator.share({ title: target.title, url: target.url });
+        } else {
+          await navigator.clipboard.writeText(target.url);
+          if (current()) actionMessage.value = "链接已复制，可以发给好友";
+        }
+      } catch (error) {
+        if (!current() || error?.name === "AbortError") return;
+        actionMessage.value = mini ? "暂时无法打开微信分享，可以再试一次" : "长按或选中链接，发给好友";
+        if (!mini) manualShareLink.value = target.url;
+      } finally {
+        if (current()) shareBusy.value = false;
+      }
+    }
+    async function buildSharePoster(hint = "") {
+      const target = shareTarget.value;
+      if (!target || (target.picture && target.picture !== photo.value)) return;
+      const current = () => lifespan && shareTarget.value === target;
+      if (target.picture) {
+        closeShare();
+        target.picture.shareHint = hint;
+        if (photoType.value !== "poster") photoType.value = "poster";
+        else void updatePhoto();
+        return;
+      }
+      shareBusy.value = true;
+      actionMessage.value = "正在生成海报…";
+      try {
+        const image = new Image();
+        image.src = assetURL(target.campus, "atlas.png");
+        await image.decode();
+        if (!current()) return;
+        closeShare();
+        photoReturn = target.panelSnapshot;
+        photoType.value = "poster";
+        caption.value = "";
+        hideIdentity.value = false;
+        photo.value = { owner: localOwner(), frame: image, place: target.place, shareHint: hint, atlasPoster: true,
+          id: crypto.randomUUID(), date: new Date().toISOString() };
+        drawer.value = "photo";
+        await updatePhoto();
+      } catch {
+        if (current()) actionMessage.value = "海报暂时无法生成，可以再试一次";
+      } finally {
+        if (current()) shareBusy.value = false;
+      }
     }
     function cancelMapReturn() {
       if (!mapReturnAttempt) return;
@@ -1740,9 +1835,10 @@ const player = (nativeLaunch) => ({
       } catch { failed(false); }
     }
     if (mini && !draftCampus) {
-      watch([scene, drawer, selected, photo], ([campus, panel, id, shot]) => {
+      watch([scene, drawer, selected, photo, shareTarget], ([campus, panel, id, shot, target]) => {
         if (!campus) return;
-        const place = panel === "photo" ? shot?.place : panel === "place" ? getPlace(campus, id) : null;
+        const place = panel === "share" ? target?.place
+          : panel === "photo" ? shot?.place : panel === "place" ? getPlace(campus, id) : null;
         const url = new URL(location.href);
         url.pathname = "/c/" + campus.slug + (place ? "/p/" + place.id : "");
         url.searchParams.delete("place");
@@ -1974,7 +2070,7 @@ const player = (nativeLaunch) => ({
           canTravel && !confirming && button("前往", () => { confirmPlace.value = place.id; }, { variant: "outline" }),
           button(binding ? "在真实地图看" : "看真实校区", () => realMap(place),
             { icon: "location", variant: "outline", disabled: mapReturnPending.value }),
-          !draftCampus && button("分享", () => share(place), { icon: "share", variant: "text" }),
+          !draftCampus && button("分享", () => openShare(place), { icon: "share", variant: "text" }),
         ]),
         confirming && h("div", { class: "place-confirmation", role: "group", "aria-label": "确认前往" }, [
           h("p", "将角色移动到" + place.name + "的安全落点。"),
@@ -1984,9 +2080,8 @@ const player = (nativeLaunch) => ({
       ];
     }
     function photoPanel() {
-      const file = photoURL.value && photoFile();
       return [
-        h("div", { class: "panel-actions" }, ["original", "poster"].map((kind) =>
+        !photo.value?.atlasPoster && h("div", { class: "panel-actions" }, ["original", "poster"].map((kind) =>
           button(kind === "original" ? "照片" : "海报", () => { photoType.value = kind; },
             { variant: photoType.value === kind ? "light" : "text", theme: "primary" }))),
         photoURL.value ? h("img", { class: "photo-preview", src: photoURL.value, alt: "当前校园取景", "data-pixel-private": "" })
@@ -1996,14 +2091,25 @@ const player = (nativeLaunch) => ({
           () => { hideIdentity.value = !hideIdentity.value; }, { variant: "text", "aria-pressed": hideIdentity.value }),
         photoType.value === "poster" && h(Input, { placeholder: "写一行文字（可选）", modelValue: caption.value,
           "onUpdate:modelValue": (value) => { caption.value = Array.from(value).slice(0, 40).join(""); } }),
+        photoType.value === "poster" && photo.value?.shareHint && h("p", { class: "muted" }, photo.value.shareHint),
         photoURL.value && h("div", { class: "panel-actions" }, [
           !draftCampus && button("保存图片", () => { const ready = photoFile(); if (ready) download(ready, ready.name); },
             { theme: "primary", disabled: renderingPhoto.value }),
           button("加入本机相册", savePhoto, { variant: "outline", disabled: renderingPhoto.value || roomState.value === "connecting" }),
-          !draftCampus && file && navigator.canShare?.({ files: [file] }) && button("分享图片", sharePhoto,
-            { variant: "outline", icon: "share", disabled: renderingPhoto.value }),
-          !draftCampus && button("分享地点", () => share(photo.value.place), { variant: "text", icon: "share" }),
+          !draftCampus && button("分享", () => openShare(photo.value.place, photo.value),
+            { variant: "text", icon: "share", disabled: renderingPhoto.value }),
         ]),
+      ];
+    }
+    function sharePanel() {
+      return [
+        h("div", { class: "pixel-share-choices", key: "share-choices" }, [
+          button("发给好友", () => shareTo("friend"), { icon: "chat", variant: "text", disabled: shareBusy.value }),
+          button("朋友圈", () => shareTo("timeline"), { icon: "camera", variant: "text", disabled: shareBusy.value }),
+          button("生成海报", () => buildSharePoster(), { icon: "image", variant: "text", disabled: shareBusy.value }),
+        ]),
+        manualShareLink.value && h("input", { class: "pixel-share-link", readonly: true,
+          value: manualShareLink.value, "aria-label": "可分享的地点链接", onFocus: (event) => event.target.select() }),
       ];
     }
     function morePanel() {
@@ -2170,7 +2276,7 @@ const player = (nativeLaunch) => ({
         restart() { stopAccountHandoff(); void beginAccountHandoff(); } });
     }
 
-    const panels = { chat: talkPanel, roster: playersPanel, signin: loginPanel, atlas: atlasPanel, place: placePanel, photo: photoPanel, more: morePanel, wardrobe: outfitPanel, album: albumPanel, real: realPanel };
+    const panels = { chat: talkPanel, roster: playersPanel, signin: loginPanel, atlas: atlasPanel, place: placePanel, photo: photoPanel, share: sharePanel, more: morePanel, wardrobe: outfitPanel, album: albumPanel, real: realPanel };
     const titles = { chat: "聊天", roster: "在线同学", signin: "登录", atlas: "校园全图", photo: "拍照", more: "更多", wardrobe: "换装", album: "本机相册", real: "真实校区" };
 
     return () => {
@@ -2189,6 +2295,9 @@ const player = (nativeLaunch) => ({
       const canWalk = current.tier === "playable" && current.capabilities.walk === "public";
       const canPhoto = canWalk && current.capabilities.camera === "public";
       const panel = drawer.value;
+      const panelTitle = panel === "share" ? shareTarget.value?.title || "分享"
+        : panel === "place" ? picked()?.name || "校园地点"
+          : panel === "photo" && photo.value?.atlasPoster ? "海报" : titles[panel];
       const interaction = !panel && !cleanView.value && canWalk ? interactionTarget.value : null;
       const waitingForEngine = canWalk && current.engine === "b401" && engineBoot.value !== "ready";
       const failedEngine = waitingForEngine && engineBoot.value === "error";
@@ -2251,20 +2360,21 @@ const player = (nativeLaunch) => ({
             canWalk && button("聊天", (event) => show("chat", event.currentTarget), { icon: "chat", class: "hud-button" }),
           ]),
         ]),
-        panel && h("div", { class: ["panel-backdrop", panelKeyboard.value > 0 && "keyboard-open"],
+        panel && h("div", { class: ["panel-backdrop", panel === "share" && "pixel-share-backdrop", panelKeyboard.value > 0 && "keyboard-open"],
           style: { "--panel-keyboard": panelKeyboard.value + "px" },
           onClick: (event) => { if (event.target === event.currentTarget) close(); } },
           h("section", { class: ["pixel-panel", "pixel-panel-" + panel], role: "dialog", "aria-modal": "true",
-            "aria-label": panel === "place" ? picked()?.name : titles[panel] }, [
+            "aria-label": panelTitle }, [
             h("header", { class: "panel-title" }, [
-              h("h1", panel === "place" ? picked()?.name || "校园地点" : titles[panel]),
+              h("h1", panelTitle),
               h("div", { class: "panel-title-actions" }, [
+                panel === "more" && !draftCampus && button("分享校园", () => openShare(null), { icon: "share", iconOnly: true, variant: "text" }),
                 canPhoto && allowsCampusShutter(panel) && button("拍照", () => takePhoto(), { icon: "camera", iconOnly: true, variant: "text", disabled: !engineReady.value }),
                 button("关闭", close, { icon: "close", iconOnly: true, variant: "text" }),
               ]),
             ]),
             h("div", { class: "panel-body", ref: panelBody }, [
-              failedEngine && h("section", { class: "scene-recovery-inline", role: "status" }, recovery()),
+              failedEngine && panel !== "share" && h("section", { class: "scene-recovery-inline", role: "status" }, recovery()),
               panels[panel](),
             ]),
             (cameraError.value || actionMessage.value) && h("p", { class: "action-message", role: "status" }, cameraError.value || actionMessage.value),

@@ -79,6 +79,8 @@ $env:PIXEL_COMPASS_PLACE_FACTS = (Resolve-Path .build/place-facts.json).Path
 
 从全图打开地点卡，关闭后恢复地图窗口、搜索、列表位置和键盘焦点。已登记安全脚点的地点可选「带路」，沿可走路线自己操作角色，走偏后会重新取路。「前往」经过确认才移动角色。拍照只取校园画面，保留画在场景内的人物、地名、对话和路线。关闭预览后回到原面板。二维码依据快门时实际取景附近的地点。
 
+校园、地点和照片使用同一个底部分享面板，显示「发给好友」「朋友圈」「生成海报」。面板打开时确定分享的校园或地点。浏览器可分享或复制公开链接，朋友圈可保存带地点码的海报后发布。小程序内的好友及朋友圈入口交给 Compass 原生分享，海报继续在播放器生成。关闭面板返回原操作位置。
+
 ```powershell
 node scripts/pixel-campus.mjs init-social-preview .build/pixel-sample
 $env:PIXEL_SOCIAL_PREVIEW = '1'
