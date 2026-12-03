@@ -216,7 +216,7 @@ function readableFrame(doc, canvas) {
 
 // B401's stock getFrame requests a separate clean render that skips peers,
 // names, speech and route drawing. Listen to one normally composed frame.
-export function beginCampusCapture(win, signal, { unlabelled = false } = {}) {
+export function beginCampusCapture(win, signal, { unlabelled = false, includeOverlays = true } = {}) {
   const pending = pendingFrames.get(win);
   if (pending) return pending;
   const doc = win.document;
@@ -258,10 +258,9 @@ export function beginCampusCapture(win, signal, { unlabelled = false } = {}) {
           const snapshot = surface && visible(win, world) &&
             (readableFrame(doc, world) || readableFrame(doc, ctx.canvas));
           if (!snapshot) throw new Error("Campus scene is not readable");
-          const overlays = captureOverlays(win, surface);
+          const overlays = includeOverlays ? captureOverlays(win, surface) : [];
           resolve({ frame: addOverlays(snapshot, bounds, overlays),
-            underlay: underlay && addOverlays(underlay, bounds, overlays),
-            context: win.PPGame.getContext?.() });
+            underlay: underlay && addOverlays(underlay, bounds, overlays), context: win.PPGame.getContext?.() });
         } catch (error) { reject(error); }
       });
       return result;

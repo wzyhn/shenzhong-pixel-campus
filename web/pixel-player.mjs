@@ -1605,10 +1605,9 @@ const player = (nativeLaunch) => ({
       try {
         const camera = await loadCamera();
         if (capture.signal.aborted || drawer.value !== originalPanel) return;
-        if (stroll && previous) { drawer.value = null; await nextTick(); }
         const { frame: frozen, anonymous, point } = await camera.capturePixelViewport({ child: frame.value?.contentWindow,
           stage: frame.value || canvas.value, captureGrid: engine.capture, readLabels: engine.labels, readPoint: engine.point, signal: capture.signal });
-        if (capture.signal.aborted || drawer.value !== (stroll && previous ? null : originalPanel)) return;
+        if (capture.signal.aborted || drawer.value !== originalPanel) return;
         if (!originalPanel) lastPanelFocus = document.activeElement;
         if (previous) photoReturn = previous;
         if (photoURL.value) URL.revokeObjectURL(photoURL.value);
@@ -1622,7 +1621,6 @@ const player = (nativeLaunch) => ({
         await updatePhoto();
       } catch {
         if (!capture.signal.aborted) {
-          if (stroll && previous && !drawer.value) { photoReturn = previous; restoreCameraPanel(); }
           cameraError.value = "照片未生成，请再拍一次";
         }
       } finally { shutter = undefined; }
