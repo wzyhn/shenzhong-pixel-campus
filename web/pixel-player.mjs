@@ -41,8 +41,11 @@ const draftCampus = isLocalCandidate() ? query.get("draft") : null;
 function isLocalCandidate() { return ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname); }
 const isLocal = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 const themes = { day: "晴", night: "夜", rain: "雨", snow: "雪" };
-const photoScrollAreas = ".panel-body,.atlas-scroll,.pixel-chat-history";
+const photoScrollAreas = ".panel-body,.atlas-scroll,.atlas-results,.atlas-filters,.pixel-chat-history";
 const movementKey = /^(?:Arrow(?:Up|Down|Left|Right)|[wasd])$/i;
+const editKeys = (target) => target?.closest?.("input,textarea,select,[contenteditable=true],[role=combobox]");
+const composingKeys = (event) => event.isComposing || event.keyCode === 229 || event.target?.dataset?.composing;
+const focusableSelector = "button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),a[href],[tabindex='0']";
 const browserAccountSignal = "compass-pixel-browser-account-changed";
 const browserDeviceMode = navigator.userAgentData?.mobile || /Android|iPhone|iPad/i.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ? "mobile" : "desktop";
@@ -179,18 +182,28 @@ const player = (nativeLaunch) => ({
     const browserAccountLifetime = new AbortController();
     const frame = ref(null);
     const canvas = ref(null);
+    const stage = ref(null);
     const worldInteractions = ref(null);
     const drawer = ref(null);
     const selected = ref("");
     const person = shallowRef(null);
     const neighbor = shallowRef(null);
     const worldMenu = ref("");
+    const worldFlow = shallowRef(null);
+    const worldFeedback = shallowRef(null);
     const worldActionNotice = ref("");
     const worldPlaceDetails = ref(false);
-    let worldActionTimer;
+    let worldActionTimer, lastWorldView, worldLayoutFrame;
+    const hostMoveKeys = new Map();
+    const desktopMedia = matchMedia("(min-width: 820px) and (any-pointer: fine)");
+    const desktopLayout = ref(!mini && desktopMedia.matches);
+    const shortcutHint = ref(true);
+    let hintTimer;
+    let chatFocus;
     const search = ref("");
     const category = ref("");
     const zoom = ref(1);
+    const atlasFit = ref(0);
     const atlasContainer = ref(null);
     const panelBody = ref(null);
     let stopAtlas;
@@ -395,10 +408,10 @@ const player = (nativeLaunch) => ({
       if (checkInStops.value.some((stop) => event.key === null || event.key === checkInKey(stop))) restoreCheckIns();
     }
 
-    function checkIn(stop) {
+    function checkIn(stop, origin) {
       if (roomState.value === "connecting" || !checkInStops.value.includes(stop) ||
           !engine || !canCheckInAtStop(stop, engine.point(), engine.canStand)) {
-        announceWorldAction("到达地点后可以签到");
+        announceWorldAction("到达地点后可以签到", origin);
         return;
       }
       const today = campusCheckInDate();
@@ -406,9 +419,9 @@ const player = (nativeLaunch) => ({
         const key = checkInKey(stop);
         if (localStorage.getItem(key) !== today) localStorage.setItem(key, today);
         restoreCheckIns();
-        recordStop(stop.id);
-        announceWorldAction("本机已签到");
-      } catch { announceWorldAction("本机暂时无法保存签到"); }
+        const finished = recordStop(stop.id, Boolean(origin));
+        announceWorldAction(finished ? "已签到 · 漫步完成" : "已签到", origin);
+      } catch { announceWorldAction("本机暂时无法保存签到", origin); }
     }
 
     function persistRoute() {
@@ -418,7 +431,7 @@ const player = (nativeLaunch) => ({
       } catch { /* Navigation still works if local storage is unavailable. */ }
     }
 
-    function recordStop(id) {
+    function recordStop(id, quiet = false) {
       if (routeState.paused || routeState.visited.includes(id)) return;
       const stop = activeStops.value.find((place) => place.id === id);
       if (!stop) return;
@@ -426,7 +439,9 @@ const player = (nativeLaunch) => ({
       const otherVisits = saved?.id === routeState.id ? restoreStroll(activeStops.value, saved.visited) : [];
       routeState.visited = [...new Set([...routeState.visited, ...otherVisits, id])];
       persistRoute();
-      routeMessage.value = routeState.visited.length === activeStops.value.length ? "漫步完成，可以拍纪念海报" : "已到访 · " + stop.name;
+      const finished = routeState.visited.length === activeStops.value.length;
+      if (quiet) return finished;
+      routeMessage.value = finished ? "漫步完成，可以拍纪念海报" : "已到访 · " + stop.name;
       clearTimeout(routeTimer);
       routeTimer = setTimeout(() => { routeMessage.value = ""; }, 3900);
     }
@@ -589,11 +604,12 @@ const player = (nativeLaunch) => ({
       chatDraft.value = Array.from(value).slice(0, MAX_CAMPUS_CHAT_TEXT).join("");
     }
 
-    function reactInCampus(emoji) {
-      const viewer = room.value.viewer;
+    function reactInCampus(emoji, origin) {
+      const viewer = room.value?.viewer;
       if (!viewer) return;
       return roomOp("react", { emoji }, () => {
         if (room.value?.viewer?.id !== viewer.id) return;
+        if (origin) announceWorldAction("已挥手", origin);
         if (drawer.value === "chat" && chatMode.value === "quick") close();
         clearTimeout(reactionTimer);
         outgoingEmote.value = { id: crypto.randomUUID(), author: viewer, emoji, at: Date.now() };
@@ -889,6 +905,7 @@ const player = (nativeLaunch) => ({
       if (drawer.value || document.hidden || findInteraction(engine?.point())?.key !== expected.key) return;
       worldMenu.value = worldMenu.value === expected.key ? "" : expected.key;
       if (worldMenu.value && event?.detail === 0) requestAnimationFrame(() => {
+        if (lastWorldView) syncWorldInteractions(lastWorldView);
         if (worldMenu.value === expected.key) worldInteractions.value?.querySelector(".pixel-world-menu button:not(:disabled)")?.focus();
       });
     }
@@ -903,22 +920,31 @@ const player = (nativeLaunch) => ({
         Math.hypot(peer.point.x - point.x, peer.point.y - point.y) <= 3 * scene.value.world.tileSize;
     }
 
-    async function followAction(verb, target) {
+    async function followAction(verb, target, origin) {
       if (!channel || (verb !== "stop" && followPending.value)) return;
       const connection = channel;
       const principal = pixelAccountPrincipal(room.value?.viewer);
       const detail = verb === "invite" ? { verb, peerId: target.id } : { verb, followId: target.id };
       const feedback = (message) => {
         if (!lifespan || connection !== channel || principal !== pixelAccountPrincipal(room.value?.viewer)) return;
+        if (origin) {
+          if (message) announceWorldAction(message, origin);
+          return;
+        }
         clearTimeout(followNoticeTimer);
         followNotice.value = message;
         if (message) followNoticeTimer = setTimeout(() => { followNotice.value = ""; }, 4200);
       };
       followPending.value++;
-      feedback("");
+      if (origin) announceWorldAction("正在邀请…", origin);
+      else feedback("");
       if (verb === "stop") pauseFollowMotion();
       try {
         const result = await connection.action("follow", detail);
+        if (origin && connection === channel && principal === pixelAccountPrincipal(room.value?.viewer)) {
+          if (result.follow) worldFeedback.value = null;
+          else announceWorldAction("邀请暂未发出", origin);
+        }
         if (lifespan && connection === channel && result.follow && verb !== "stop" && drawer.value === "roster") close();
       } catch (error) {
         feedback(error.message);
@@ -986,6 +1012,7 @@ const player = (nativeLaunch) => ({
     }
 
     function syncWorldInteractions(view) {
+      lastWorldView = view;
       for (const element of worldInteractions.value?.children || []) {
         const x = (Number(element.dataset.worldX) - view.x) * view.zoom / view.w;
         const y = (Number(element.dataset.worldY) - view.y) * view.zoom / view.h;
@@ -996,7 +1023,47 @@ const player = (nativeLaunch) => ({
         const top = (100 * Math.max(0, Math.min(1, y))).toFixed(2) + "%";
         if (element.style.getPropertyValue("--anchor-x") !== left) element.style.setProperty("--anchor-x", left);
         if (element.style.getPropertyValue("--anchor-y") !== top) element.style.setProperty("--anchor-y", top);
+        if (element.classList.contains("pixel-world-menu")) {
+          const nearRadar = String(x > .78 && y < .29);
+          if (element.dataset.nearRadar !== nearRadar) element.dataset.nearRadar = nearRadar;
+        }
+        if (element.classList.contains("pixel-world-surface") && worldFlow.value) {
+          const width = innerWidth;
+          const height = Math.max(140, innerHeight - panelKeyboard.value);
+          const ax = Math.max(6, Math.min(width - 6, x * width));
+          const ay = Math.max(6, Math.min(height - 6, y * innerHeight));
+          const { dx, dy } = worldFlow.value;
+          const half = Math.min(176, (width - 24) / 2);
+          const cx = Math.max(half + 12, Math.min(width - half - 12, ax + dx));
+          const up = dy < 0 ? ay >= 190 || ay > height / 2 : ay > height / 2 && height - ay < 265;
+          const gap = Math.max(18, Math.min(52, Math.abs(dy)));
+          const edge = ay + gap * (up ? -1 : 1);
+          const available = Math.max(80, (up ? edge : height - edge) - 12);
+          const anchorStyle = `${Math.round(cx)}:${Math.round(edge)}:${Math.round(available)}:${up}`;
+          if (element.dataset.surfaceLayout === anchorStyle) continue;
+          element.dataset.surfaceLayout = anchorStyle;
+          element.dataset.opensUp = String(up);
+          const values = {
+            "--surface-x": cx + "px", "--surface-y": edge + "px", "--surface-room": available + "px",
+            "--tether-distance": Math.hypot(cx - ax, edge - ay) + "px",
+            "--tether-angle": Math.atan2(edge - ay, cx - ax) + "rad",
+          };
+          for (const [name, value] of Object.entries(values)) element.style.setProperty(name, value);
+        }
       }
+    }
+
+    function scheduleWorldLayout() {
+      if (worldLayoutFrame) return;
+      worldLayoutFrame = requestAnimationFrame(() => {
+        worldLayoutFrame = 0;
+        if (lastWorldView) syncWorldInteractions(lastWorldView);
+      });
+    }
+
+    function liveWorldPoint(target) {
+      if (target.place) return target.place.geometry.points[0];
+      return room.value?.peers.find(({ id }) => id === target.peer.id)?.point;
     }
 
     function worldAnchor(kind, id, name, point, actions, keepVisible = false) {
@@ -1012,10 +1079,12 @@ const player = (nativeLaunch) => ({
         canCheckInAtStop(stop, person.value, engine.canStand);
     }
 
-    function announceWorldAction(message) {
-      worldActionNotice.value = message;
+    function announceWorldAction(message, origin) {
+      if (origin && !liveWorldPoint(origin.target)) return;
+      worldFeedback.value = origin ? { ...origin, message } : null;
+      worldActionNotice.value = origin ? "" : message;
       clearTimeout(worldActionTimer);
-      worldActionTimer = setTimeout(() => { worldActionNotice.value = ""; }, 3400);
+      worldActionTimer = setTimeout(() => { worldActionNotice.value = ""; worldFeedback.value = null; }, 3400);
     }
 
     function worldActionOptions(target) {
@@ -1029,19 +1098,22 @@ const player = (nativeLaunch) => ({
           realMap(place, tab);
         };
         return [
-          canSignAt(stop) && { text: "签到", icon: "check", primary: true, run: () => checkIn(stop) },
-          { text: "详情", icon: "info", run: () => openPlace(place.id, { fromWorld: true }) },
-          binding && { text: "校园地图", icon: "location", run: () => openReal("") },
-          contentTabs.includes("guide") && { text: "指南", icon: "info", run: () => openReal("guide") },
-          contentTabs.includes("talk") && { text: "说说", icon: "chat", run: () => openReal("talk") },
-          !draftCampus && { text: "分享", icon: "share", run: () => openShare(place) },
+          canSignAt(stop) && { text: "签到", icon: "check", primary: true, run: (origin) => checkIn(stop, origin) },
+          { text: "详情", icon: "info", panel: true, run: () => openPlace(place.id, { fromWorld: true }) },
+          binding && { text: "校园地图", icon: "location", panel: true, directMap: true, run: () => openReal("") },
+          contentTabs.includes("guide") && { text: "指南", icon: "info", panel: true, directMap: true, run: () => openReal("guide") },
+          contentTabs.includes("talk") && { text: "说说", icon: "chat", panel: true, directMap: true, run: () => openReal("talk") },
+          !draftCampus && { text: "分享", icon: "share", panel: true, run: () => openShare(place) },
         ].filter(Boolean);
       }
       return [
         nearbyFollowPeer(peer) && { text: "跟随", icon: "peers", primary: true, disabled: Boolean(followPending.value),
-          run: () => followAction("invite", peer) },
+          run: (origin) => followAction("invite", peer, origin) },
         canGreetPeer(room.value) && { text: "挥手", icon: "smile", disabled: socialBusy.value,
-          run: async () => { await reactInCampus(campusEmotesByID.wave); if (roomNotice.value) announceWorldAction(roomNotice.value); } },
+          run: async (origin) => {
+            await reactInCampus(campusEmotesByID.wave, origin);
+            if (roomNotice.value) announceWorldAction(roomNotice.value, origin);
+          } },
       ].filter(Boolean);
     }
 
@@ -1060,8 +1132,12 @@ const player = (nativeLaunch) => ({
             if (fresh?.key !== target.key) { worldMenu.value = ""; return; }
             const current = worldActionOptions(fresh).find(({ text }) => text === action.text);
             if (!current || current.disabled) return;
+            const radius = options.length > 4 ? 82 : 61;
+            const origin = { target: fresh, action: action.text, dx: Math.sin(angle) * radius,
+              dy: -Math.cos(angle) * radius, directMap: current.directMap === true };
+            worldFlow.value = current.panel ? origin : null;
             worldMenu.value = "";
-            void current.run();
+            void current.run(origin);
           }, { key: action.text, icon: action.icon, disabled: action.disabled, class: "pixel-ring-action",
             theme: action.primary ? "primary" : "default", variant: action.primary ? "base" : "outline",
             style: { "--ring-x": Math.sin(angle).toFixed(4), "--ring-y": (-Math.cos(angle)).toFixed(4) } });
@@ -1069,16 +1145,53 @@ const player = (nativeLaunch) => ({
       ]);
     }
 
-    function renderWorldInteractions(panel) {
+    function renderWorldInteractions(panel, content) {
       const snapshot = room.value;
       const pair = snapshot?.follow;
       const paired = pair && snapshot.peers.find(({ id, point }) => id === pair.peerId && point);
       const target = interactionTarget.value;
-      return h("div", { ref: worldInteractions, class: ["pixel-world-interactions", worldMenu.value && "pixel-world-interactions-open"],
-        inert: panel ? true : undefined }, [
+      const flow = worldFlow.value;
+      const feedback = worldFeedback.value;
+      const feedbackPoint = feedback && liveWorldPoint(feedback.target);
+      const flowPoint = flow && liveWorldPoint(flow.target);
+      return h("div", { ref: worldInteractions, class: ["pixel-world-interactions", worldMenu.value && "pixel-world-interactions-open",
+        content && "pixel-world-interactions-modal"],
+        inert: panel && !content ? true : undefined }, [
         !panel && target?.key === worldMenu.value && renderWorldMenu(target),
-        paired && worldAnchor("peer", paired.id, "结伴状态", paired.point, followPanel(pair, paired), true),
+        !panel && target && !worldMenu.value && desktopLayout.value && liveWorldPoint(target) &&
+          worldAnchor("prompt", target.key, target.name, liveWorldPoint(target),
+            h("button", { class: "pixel-nearby-key", type: "button", "aria-label": "互动",
+              "aria-keyshortcuts": "E", onClick: (event) => interact(target, event) },
+            [h("kbd", "E"), h("span", target.name)])),
+        !panel && feedbackPoint && worldAnchor("result", feedback.target.key, feedback.target.name, feedbackPoint,
+          h("p", { class: "pixel-world-result-label", role: "status",
+            style: { "--origin-dx": feedback.dx + "px", "--origin-dy": feedback.dy + "px" } }, feedback.message)),
+        !panel && paired && worldAnchor("peer", paired.id, "结伴状态", paired.point, followPanel(pair, paired)),
+        content && flowPoint && worldAnchor("surface", flow.target.key, flow.target.name, flowPoint, [
+          h("div", { class: "pixel-world-dismiss", onClick: () => close(), "aria-hidden": "true" }),
+          h("div", { class: "pixel-ring-origin", "aria-hidden": "true" }),
+          h("div", { class: "pixel-world-tether", "aria-hidden": "true" }),
+          h("div", { class: "pixel-world-surface-position" }, content),
+        ], true),
       ]);
+    }
+
+    function finishWorldFlow() {
+      const flow = worldFlow.value;
+      if (!flow) return false;
+      worldFlow.value = null;
+      lastPanelFocus = null;
+      const target = findInteraction(engine?.point());
+      if (!cleanView.value && target?.key === flow.target.key) {
+        worldMenu.value = target.key;
+        void nextTick(() => {
+          if (lastWorldView) syncWorldInteractions(lastWorldView);
+          const options = [...document.querySelectorAll(".pixel-world-menu button:not(:disabled)")];
+          const action = options.find((item) => item.getAttribute("aria-label") === flow.action) || options[0];
+          (action || stage.value)?.focus({ preventScroll: true });
+        });
+      } else void nextTick(() => stage.value?.focus({ preventScroll: true }));
+      return true;
     }
 
     function setTheme(mode = themeMode.value) {
@@ -1090,7 +1203,7 @@ const player = (nativeLaunch) => ({
       try { localStorage.setItem("compass-pixel-theme", mode); } catch {}
     }
 
-    function toggleClean() {
+    function toggleClean(fromKeyboard = false) {
       worldMenu.value = "";
       pauseFollowMotion();
       engine?.clear?.();
@@ -1098,34 +1211,53 @@ const player = (nativeLaunch) => ({
       cleanView.value = !cleanView.value;
       engine?.setGuide?.(cleanView.value ? null : landmarkGuide.value?.trail);
       nextTick(() => {
-        if (cleanView.value) document.querySelector(".restore-hud button:last-child")?.focus();
+        if (fromKeyboard === true) stage.value?.focus({ preventScroll: true });
+        else if (cleanView.value) document.querySelector(".restore-hud button:last-child")?.focus();
         else document.querySelector(".hud-more")?.focus();
       });
     }
 
     function sceneShortcut(event) {
       if (event.type !== "keydown" || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
-          /input|textarea|select/i.test(event.target?.tagName) || event.target?.isContentEditable) return false;
+          event.defaultPrevented || composingKeys(event) || editKeys(event.target) || event.target?.isContentEditable) return false;
       const key = event.key.toLowerCase();
       if (key === "escape" && worldMenu.value) {
         event.preventDefault();
         event.stopImmediatePropagation();
         worldMenu.value = "";
-        void nextTick(() => document.querySelector(".interaction-button")?.focus());
+        void nextTick(() => {
+          if (lastWorldView) syncWorldInteractions(lastWorldView);
+          (document.querySelector(".pixel-nearby-key,.interaction-button") || stage.value)?.focus({ preventScroll: true });
+        });
         return true;
       }
       const camera = key === "p" && engineReady.value && allowsCampusShutter(drawer.value) &&
         scene.value?.capabilities.camera === "public";
-      if (!camera && key !== "h" && !(cleanView.value && key === "escape")) return false;
+      const panel = drawer.value;
+      const canUseWorld = !panel && engineReady.value && !cleanView.value;
+      const social = scene.value?.capabilities;
+      let action;
+      if (camera && !worldMenu.value) action = () => void takePhoto();
+      else if (!panel && (key === "h" || cleanView.value && key === "escape")) action = () => toggleClean(true);
+      else if (key === "m" && panel === "atlas") action = () => close();
+      else if (canUseWorld && key === "m") action = () => show("atlas");
+      else if (canUseWorld && key === "e" && interactionTarget.value) action = () => interact(interactionTarget.value, { detail: 0 });
+      else if (canUseWorld && key === "f" && social?.presence === "public") action = () => show("roster");
+      else if (canUseWorld && ["t", "l"].includes(key) && (social?.chat === "public" || room.value?.chat))
+        action = () => openChat(null, key === "l" ? "history" : "input");
+      else if (canUseWorld && ["+", "=", "-", "_"].includes(key))
+        action = () => engine.setZoom(engine.getZoom() * (key === "-" || key === "_" ? .88 : 1.14));
+      else if (canUseWorld && key === "?") action = () => show("more");
+      if (!action) return false;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (camera) void takePhoto();
-      else toggleClean();
+      shortcutHint.value = false;
+      action();
       return true;
     }
 
     function dismissWorldMenu(event) {
-      if (worldMenu.value && !event.target?.closest?.(".pixel-world-menu button, .interaction-button")) worldMenu.value = "";
+      if (worldMenu.value && !event.target?.closest?.(".pixel-world-menu button,.interaction-button,.pixel-nearby-key")) worldMenu.value = "";
     }
 
     function drawOutfit() {
@@ -1211,6 +1343,11 @@ const player = (nativeLaunch) => ({
             }
             else if (moveKeys.delete(key) && !drawer.value && !document.hidden) setPosition(currentPoint(), true);
           };
+          const focusDesktopStage = (event) => {
+            if (mini || event.pointerType !== "mouse" || event.button !== 0 || event.target?.id !== "game" || drawer.value) return;
+            event.preventDefault();
+            stage.value?.focus({ preventScroll: true });
+          };
           const touch = connectPixelTouch(child.document.getElementById("game"), {
             canMove: () => !drawer.value && !document.hidden && !child.ppBlocksMove,
             move(x, y) {
@@ -1227,6 +1364,7 @@ const player = (nativeLaunch) => ({
           });
           child.addEventListener("keydown", sceneShortcut, true);
           child.addEventListener("pointerdown", dismissWorldMenu, true);
+          child.addEventListener("pointerdown", focusDesktopStage, true);
           child.addEventListener("keydown", trackKey, true);
           child.addEventListener("keyup", trackKey, true);
           const clearMovement = () => { moveKeys.clear(); moveStick = false; movingSinceSample = false; touch.clear(); runtime.clearInput(); };
@@ -1277,6 +1415,7 @@ const player = (nativeLaunch) => ({
             stop() {
               child.removeEventListener("keydown", sceneShortcut, true);
               child.removeEventListener("pointerdown", dismissWorldMenu, true);
+              child.removeEventListener("pointerdown", focusDesktopStage, true);
               child.removeEventListener("keydown", trackKey, true);
               child.removeEventListener("keyup", trackKey, true);
               child.removeEventListener("blur", clearMovement);
@@ -1429,12 +1568,13 @@ const player = (nativeLaunch) => ({
         restoreCameraPanel();
         return;
       }
-      if (drawer.value === "real" && realMapReturn) {
+      if (drawer.value === "real" && realMapReturn && !worldFlow.value?.directMap) {
         const previous = realMapReturn;
         realMapReturn = undefined;
         show(previous);
         return;
       }
+      realMapReturn = undefined;
       confirmPlace.value = "";
       if (drawer.value === "place" && placeBackToAtlas) {
         placeBackToAtlas = false;
@@ -1444,13 +1584,17 @@ const player = (nativeLaunch) => ({
       const focus = lastPanelFocus;
       drawer.value = null;
       lastPanelFocus = null;
-      void nextTick(() => { if (!drawer.value && !cleanView.value && focus?.isConnected) focus.focus(); });
+      if (finishWorldFlow()) return;
+      void nextTick(() => {
+        if (!drawer.value && !cleanView.value) (focus?.isConnected && focus !== frame.value ? focus : stage.value)?.focus({ preventScroll: true });
+      });
     }
     function openPlace(id, { fromWorld = false } = {}) {
       if (!getPlace(scene.value, id)) return;
       worldPlaceDetails.value = fromWorld;
       placeBackToAtlas = drawer.value === "atlas";
-      if (placeBackToAtlas) atlasListReturn = { scroll: panelBody.value?.scrollTop || 0, place: id };
+      if (placeBackToAtlas) atlasListReturn = { scroll: panelBody.value?.scrollTop || 0,
+        resultsScroll: panelBody.value?.querySelector(".atlas-results")?.scrollTop || 0, place: id };
       confirmPlace.value = "";
       selected.value = id;
       show("place");
@@ -1501,23 +1645,54 @@ const player = (nativeLaunch) => ({
       close(false);
     }
     function keyboard(event) {
-      if (sceneShortcut(event)) return;
-      if (event.key === "Escape") {
-        if (event.type === "keydown" && !event.repeat && drawer.value) { event.preventDefault(); close(); }
+      const identity = event.code || event.key.toLowerCase();
+      if (event.type === "keyup") {
+        const held = hostMoveKeys.get(identity);
+        if (hostMoveKeys.delete(identity)) {
+          event.preventDefault();
+          engine?.key?.("keyup", held);
+        }
         return;
       }
-      if (event.type === "keydown" && event.key === "Tab" && drawer.value) {
-        const nodes = [...document.querySelectorAll(".pixel-panel button:not([disabled]), .pixel-panel input:not([disabled]), .pixel-panel a[href]")];
+      if (event.defaultPrevented || composingKeys(event) || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (sceneShortcut(event)) return;
+      if (event.key === "Escape") {
+        if (!event.repeat && drawer.value) {
+          event.preventDefault();
+          if (confirmPlace.value) { confirmPlace.value = ""; return; }
+          if (reportMessage.value) { reportMessage.value = ""; return; }
+          close();
+        }
+        return;
+      }
+      if (event.key === "Tab" && (drawer.value || worldMenu.value)) {
+        const scope = document.querySelector(drawer.value ? ".pixel-panel" : ".pixel-world-menu");
+        const nodes = [...(scope?.querySelectorAll(focusableSelector) || [])].filter((item) => !item.hidden && item.getClientRects().length);
         if (nodes.length) {
           const first = nodes[0], last = nodes.at(-1);
-          if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+          if (!scope.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+          else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
         }
         return;
       }
-      if (!drawer.value && engine?.key && /^(?:Arrow(?:Up|Down|Left|Right)|[wasd]|Shift)$/i.test(event.key)) {
-        event.preventDefault(); engine.key(event.type, event);
+      if (!drawer.value && !editKeys(event.target) && !event.target?.isContentEditable && engine?.key &&
+          (!event.target?.closest?.("button,a,[role=button]") || event.target.closest(".pixel-world-menu")) &&
+          (movementKey.test(event.key) || event.key === "Shift")) {
+        if (event.repeat || hostMoveKeys.has(identity)) return;
+        shortcutHint.value = false;
+        hostMoveKeys.set(identity, { key: event.key, code: event.code });
+        if (worldMenu.value) stage.value?.focus({ preventScroll: true });
+        worldMenu.value = "";
+        event.preventDefault();
+        engine.key("keydown", event);
       }
+    }
+
+    function openChat(trigger, focus = "input") {
+      chatMode.value = "text";
+      chatFocus = focus;
+      show("chat", trigger);
     }
 
     async function updatePhoto() {
@@ -1559,12 +1734,15 @@ const player = (nativeLaunch) => ({
       }
     }
     function snapshotPanel(panel) {
+      const focused = document.activeElement;
       return panel && { panel, message: actionMessage.value,
+        label: focused?.closest(".pixel-panel") && focused.getAttribute("aria-label"),
         offsets: [...document.querySelectorAll(photoScrollAreas)].map(({ scrollLeft, scrollTop }) => ({ left: scrollLeft, top: scrollTop })),
       };
     }
     function restorePanelSnapshot(previous) {
       drawer.value = previous.panel;
+      if (previous.share) shareTarget.value = previous.share;
       actionMessage.value = previous.message;
       void nextTick(() => {
         if (drawer.value !== previous.panel) return;
@@ -1572,6 +1750,8 @@ const player = (nativeLaunch) => ({
           const offset = previous.offsets[index];
           if (offset) element.scrollTo(offset.left, offset.top);
         });
+        if (previous.label) [...document.querySelectorAll(".pixel-panel [aria-label]")].find((element) =>
+          element.getAttribute("aria-label") === previous.label)?.focus({ preventScroll: true });
       });
     }
     function restoreCameraPanel() {
@@ -1707,7 +1887,7 @@ const player = (nativeLaunch) => ({
       manualShareLink.value = "";
       show("share");
     }
-    function closeShare() {
+    function closeShare(restoreWorld = true) {
       const target = shareTarget.value;
       shareTarget.value = null;
       shareBusy.value = false;
@@ -1715,7 +1895,10 @@ const player = (nativeLaunch) => ({
         drawer.value = null;
         const focus = lastPanelFocus;
         lastPanelFocus = null;
-        void nextTick(() => { if (!drawer.value && focus?.isConnected) focus.focus(); });
+        if (restoreWorld && finishWorldFlow()) return;
+        if (restoreWorld) void nextTick(() => {
+          if (!drawer.value) (focus?.isConnected && focus !== frame.value ? focus : stage.value)?.focus({ preventScroll: true });
+        });
         return;
       }
       restorePanelSnapshot(target.panelSnapshot);
@@ -1777,8 +1960,9 @@ const player = (nativeLaunch) => ({
         image.src = assetURL(target.campus, "atlas.png");
         await image.decode();
         if (!current()) return;
-        closeShare();
-        photoReturn = target.panelSnapshot;
+        const fromWorld = worldFlow.value;
+        closeShare(false);
+        photoReturn = fromWorld ? { panel: "share", share: target, label: "生成海报", offsets: [] } : target.panelSnapshot;
         photoType.value = "poster";
         caption.value = "";
         hideIdentity.value = false;
@@ -1856,21 +2040,34 @@ const player = (nativeLaunch) => ({
     watch(drawer, async (next, old) => {
       if (next) { worldMenu.value = ""; pauseFollowMotion(); }
       if (old === "album" && next !== "photo") clearAlbumPreview();
-      if (Boolean(next) !== Boolean(old)) engine?.modal(Boolean(next));
+      if (Boolean(next) !== Boolean(old)) {
+        hostMoveKeys.clear();
+        engine?.modal(Boolean(next));
+      }
       if (next) {
         await nextTick();
         if (drawer.value !== next) return;
         if (next === "atlas" && atlasListReturn && panelBody.value) {
-          const { scroll, place } = atlasListReturn;
+          const { scroll, resultsScroll, place } = atlasListReturn;
           atlasListReturn = undefined;
           const row = Array.from(panelBody.value.querySelectorAll("[data-atlas-place]"))
             .find((item) => item.dataset.atlasPlace === place);
           row?.focus({ preventScroll: true });
+          const results = panelBody.value.querySelector(".atlas-results");
+          if (results) results.scrollTop = resultsScroll;
           panelBody.value.scrollTop = scroll;
-        } else if (!panelBody.value?.contains(document.activeElement)) document.querySelector(".panel-title button")?.focus();
+        } else if (next === "atlas" && desktopLayout.value) document.querySelector(".pixel-panel-atlas input")?.focus({ preventScroll: true });
+        else if (next === "chat" && chatFocus) {
+          const target = chatFocus === "history" ? document.querySelector(".pixel-chat-history")
+            : document.querySelector(".pixel-chat-composer input");
+          (target || document.querySelector(".panel-title .pixel-panel-close"))?.focus({ preventScroll: true });
+          chatFocus = undefined;
+        }
+        else if (!panelBody.value?.contains(document.activeElement)) document.querySelector(".panel-title .pixel-panel-close")?.focus({ preventScroll: true });
       }
       scheduleAccountStatus();
     });
+    watch([worldFlow, worldFeedback, worldMenu, drawer, panelKeyboard], scheduleWorldLayout, { flush: "post" });
     watch(frame, (element, previous, onCleanup) => {
       if (element) onCleanup(startB401(element));
     });
@@ -1899,13 +2096,19 @@ const player = (nativeLaunch) => ({
     watch(atlasContainer, (element) => {
       stopAtlas?.();
       if (!element) { stopAtlas = null; return; }
-      const viewport = requestAnimationFrame(() => element.scrollTo(atlasOffset.x, atlasOffset.y));
+      const fit = () => {
+        const world = scene.value.world;
+        atlasFit.value = desktopLayout.value ? Math.max(0, Math.floor(Math.min(element.clientWidth, element.clientHeight * world.width / world.height))) : 0;
+      };
+      const observer = new ResizeObserver(fit);
+      observer.observe(element);
+      const viewport = requestAnimationFrame(() => { fit(); element.scrollTo(atlasOffset.x, atlasOffset.y); });
       const controls = connectAtlasControls(element, {
         getScale: () => zoom.value,
         setScale: (value) => { zoom.value = value; },
         onScroll(x, y) { atlasOffset.x = x; atlasOffset.y = y; },
       });
-      stopAtlas = () => { cancelAnimationFrame(viewport); controls(); };
+      stopAtlas = () => { cancelAnimationFrame(viewport); observer.disconnect(); controls(); };
     });
     watch([photoType, caption, hideIdentity], () => { if (drawer.value === "photo") void updatePhoto(); }, { flush: "sync" });
     onMounted(() => {
@@ -1914,6 +2117,9 @@ const player = (nativeLaunch) => ({
       try { saved = localStorage.getItem("compass-pixel-theme"); } catch {}
       setTheme(saved || "system");
       colorPreference.addEventListener("change", systemThemeChanged);
+      desktopMedia.addEventListener("change", syncDesktopLayout);
+      addEventListener("resize", scheduleWorldLayout);
+      hintTimer = setTimeout(() => { shortcutHint.value = false; }, 11000);
       if (!nativeHandoff) miniSDK();
       addEventListener("keydown", keyboard);
       addEventListener("keyup", keyboard);
@@ -1936,8 +2142,10 @@ const player = (nativeLaunch) => ({
       viewport?.addEventListener("scroll", panelViewport.request);
     });
     function flushPose() { persistPose(true); }
+    function syncDesktopLayout() { desktopLayout.value = !mini && desktopMedia.matches; }
     function interrupt() {
       worldMenu.value = "";
+      hostMoveKeys.clear();
       if (document.hidden) flushPose();
       pauseFollowMotion();
       engine?.clear?.();
@@ -1950,6 +2158,10 @@ const player = (nativeLaunch) => ({
     }
     function systemThemeChanged() { if (themeMode.value === "system") setTheme(); }
     onUnmounted(() => {
+      desktopMedia.removeEventListener("change", syncDesktopLayout);
+      removeEventListener("resize", scheduleWorldLayout);
+      cancelAnimationFrame(worldLayoutFrame);
+      clearTimeout(hintTimer);
       shutter?.abort();
       photoJob++;
       preloadCamera?.();
@@ -2026,17 +2238,20 @@ const player = (nativeLaunch) => ({
       const places = placesMatching(current, search.value, category.value);
       const categories = [...new Set(current.features.filter((item) => item.kind === "place").map((item) => item.category).filter(Boolean))];
       const routes = current.routes.map((route) => ({ route, stops: strollStops(current, route) })).filter(({ stops }) => stops.length);
-      return [
-        ...routes.map(({ route, stops }) => strollPanel(route, stops)),
+      return h("div", { class: "atlas-layout" }, [
+        h("div", { class: "atlas-filters" }, [
+          ...routes.map(({ route, stops }) => strollPanel(route, stops)),
         h(Input, { modelValue: search.value, "onUpdate:modelValue": (value) => { search.value = value; },
           placeholder: "找校园地点", clearable: true, "aria-label": "找校园地点" }),
         h("div", { class: "atlas-categories" }, ["", ...categories].map((item) => button(item || "全部",
           () => { category.value = item; }, { size: "small", theme: item === category.value ? "primary" : "default",
             variant: item === category.value ? "light" : "text", key: item }))),
+        ]),
         atlas(current, { features: [...current.features.filter((item) => item.kind !== "place" && item.kind !== "obstacle"), ...places],
-          selected: selected.value, player: person.value, onPick: openPlace, scale: zoom.value, viewRef: atlasContainer,
+          selected: selected.value, player: person.value, onPick: openPlace, scale: zoom.value, viewRef: atlasContainer, fitWidth: desktopLayout.value ? atlasFit.value : 0,
           peers: roomState.value === "connected" ? room.value?.peers.filter((peer) => peer.id !== room.value?.viewer?.id) : [],
           trail: landmarkGuide.value?.trail || peerRoute.value?.trail }),
+        h("div", { class: "atlas-results" }, [
         peerRoute.value && h("div", { class: "atlas-zoom" }, [
           h("span", { "data-pixel-private": "" }, "正在前往 " + peerRoute.value.label),
           button("结束找同学", () => { peerRoute.value = null; }, { variant: "text", size: "small" }),
@@ -2044,7 +2259,8 @@ const player = (nativeLaunch) => ({
         places.length ? h("div", { class: "location-list" }, places.map((place) => button(place.name, () => openPlace(place.id),
           { icon: "location", variant: "text", key: place.id, "data-atlas-place": place.id,
             "aria-pressed": place.id === selected.value }))) : h("p", { class: "muted" }, "没找到匹配的地点"),
-      ];
+        ]),
+      ]);
     }
     function placePanel() {
       const place = picked();
@@ -2062,7 +2278,6 @@ const player = (nativeLaunch) => ({
           h("span", scene.value.name),
         ]),
         place.description && h("p", { class: "muted" }, place.description),
-        !place.description && h("p", { class: "muted" }, "这里在校园全图中，认识位置后可以继续逛。"),
         facts ? h("div", { class: "place-facts", "aria-label": "真实地点资料" }, [
           h("p", "校园地图 · " + facts.mapName + (facts.positionStatus === "estimated"
             ? " · 示意位置（范围约 " + facts.uncertaintyM + " 米）" : "")),
@@ -2084,6 +2299,7 @@ const player = (nativeLaunch) => ({
             button(tab === "guide" ? "指南" : "说说", () => realMap(place, tab),
               { icon: tab === "guide" ? "info" : "chat", variant: "text", disabled: mapReturnPending.value })) : []),
         ]),
+        mapReturnPending.value && h("p", { class: "muted", role: "status" }, "正在打开校园地点…"),
         confirming && h("div", { class: "place-confirmation", role: "group", "aria-label": "确认前往" }, [
           h("p", "将角色移动到" + place.name + "的安全落点。"),
           button("取消", () => { confirmPlace.value = ""; }, { variant: "text" }),
@@ -2144,14 +2360,22 @@ const player = (nativeLaunch) => ({
         keepTrip: poseToRestore.value ? keepCurrentWalk : null,
         clean: toggleClean, credit: scene.value.credit || "校里校外",
       });
-      if (!available && !account && !browserAccountNotice.value) return settings;
+      const shortKeys = !mini && h("section", { class: "pixel-settings-section pixel-key-guide" }, [
+        h("h2", "键盘操作"),
+        ...[["WASD / ↑↓←→", "移动"], ["Shift", "按住加速"], ["E", "互动"], ["M", "全图"],
+          ...(scene.value.capabilities.chat === "public" ? [["T / L", "聊天 / 记录"]] : []),
+          ...(scene.value.capabilities.presence === "public" ? [["F", "在线名单"]] : []),
+          ["P", "拍照"], ["H", "隐藏 / 恢复界面"], ["+ / −", "缩放"], ["Esc", "返回"]]
+          .map(([keys, label]) => h("div", { key: keys }, [h("kbd", keys), h("span", label)])),
+      ]);
+      if (!available && !account && !browserAccountNotice.value) return [...settings, shortKeys];
       return [h("section", { class: "pixel-settings-section" }, [
         h("h2", "账号"),
         account ? [h("p", { class: "muted", "data-pixel-private": "" }, "已登录校里校外"),
           button("退出网页版登录", () => signOutWebAccount(account.principal), { variant: "outline", disabled: socialBusy.value })]
           : available && button("登录校里校外", () => show("signin"), { variant: "outline", disabled: socialBusy.value }),
         browserAccountNotice.value && h("p", { class: "muted", role: "status" }, browserAccountNotice.value),
-      ]), ...settings];
+      ]), ...settings, shortKeys];
     }
 
     function outfitPanel() {
@@ -2295,6 +2519,25 @@ const player = (nativeLaunch) => ({
     const panels = { chat: talkPanel, roster: playersPanel, signin: loginPanel, atlas: atlasPanel, place: placePanel, photo: photoPanel, share: sharePanel, more: morePanel, wardrobe: outfitPanel, album: albumPanel, real: realPanel };
     const titles = { chat: "聊天", roster: "在线同学", signin: "登录", atlas: "校园全图", photo: "拍照", more: "更多", wardrobe: "换装", album: "本机相册", real: "真实校区" };
 
+    function renderPanel(panel, title, canPhoto, recovery, anchored) {
+      return h("section", { class: ["pixel-panel", "pixel-panel-" + panel, anchored && "pixel-panel-anchored"],
+        role: "dialog", "aria-modal": "true", "aria-label": title }, [
+        h("header", { class: "panel-title" }, [
+          h("h1", title),
+          h("div", { class: "panel-title-actions" }, [
+            panel === "more" && !draftCampus && button("分享校园", () => openShare(null), { icon: "share", iconOnly: true, variant: "text" }),
+            canPhoto && allowsCampusShutter(panel) && button("拍照", () => takePhoto(), { icon: "camera", iconOnly: true, variant: "text", disabled: !engineReady.value }),
+            button("关闭", close, { icon: "close", iconOnly: true, variant: "text", class: "pixel-panel-close" }),
+          ]),
+        ]),
+        h("div", { class: "panel-body", ref: panelBody }, [
+          recovery && panel !== "share" && h("section", { class: "scene-recovery-inline", role: "status" }, recovery()),
+          panels[panel](),
+        ]),
+        (cameraError.value || actionMessage.value) && h("p", { class: "action-message", role: "status" }, cameraError.value || actionMessage.value),
+      ]);
+    }
+
     return () => {
       const current = scene.value;
       if (status.value !== "ready" || !current) {
@@ -2310,6 +2553,7 @@ const player = (nativeLaunch) => ({
       }
       const canWalk = current.tier === "playable" && current.capabilities.walk === "public";
       const canPhoto = canWalk && current.capabilities.camera === "public";
+      const canChat = current.capabilities.chat === "public" || room.value?.chat;
       const panel = drawer.value;
       const panelTitle = panel === "share" ? shareTarget.value?.title || "分享"
         : panel === "place" ? picked()?.name || "校园地点"
@@ -2322,9 +2566,13 @@ const player = (nativeLaunch) => ({
         button("重试画面", retryB401, { theme: "primary", size: "small" }),
         !panel && button("看校园全图", () => show("atlas"), { variant: "outline", size: "small" }),
       ];
-      return h("main", { class: ["pixel-root", mini && "mini-host"] }, [
-        h("div", { class: ["stage", "weather-" + weather.value], inert: panel ? true : undefined }, [
+      const anchored = Boolean(panel && worldFlow.value);
+      const panelContent = panel && renderPanel(panel, panelTitle, canPhoto, failedEngine && recovery, anchored);
+      return h("main", { class: ["pixel-root", mini && "mini-host", desktopLayout.value && "pixel-desktop"] }, [
+        h("div", { ref: stage, tabindex: mini ? undefined : 0, "aria-label": mini ? undefined : "校园漫游",
+          class: ["stage", "weather-" + weather.value], inert: panel ? true : undefined }, [
           canWalk && current.engine === "b401" && h("iframe", { ref: frame, key: frameAttempt.value, class: ["scene-frame", !engineReady.value && "scene-frame-pending"], title: current.schoolName + "像素校园",
+            tabindex: mini ? undefined : -1,
             // The iframe's authored visit suppresses pre-compass autosave before the player takes over the pose.
             src: assetURL(current, "engine.html") + "#place=southwest-gate",
             onLoad: ({ currentTarget }) => loadedFrames.add(currentTarget), allow: "autoplay" }),
@@ -2347,6 +2595,7 @@ const player = (nativeLaunch) => ({
         ]),
         !cleanView.value && canWalk && h("div", { inert: panel ? true : undefined },
           [channelHud({ map: miniCampusMap(current, { player: person.value,
+            showArtwork: desktopLayout.value,
             target: landmarkGuide.value?.target || peerRoute.value?.target,
             trail: landmarkGuide.value?.trail || peerRoute.value?.trail,
             peers: roomState.value === "connected" ? room.value?.peers.filter(({ id }) => id !== room.value.viewer?.id) : [],
@@ -2354,47 +2603,38 @@ const player = (nativeLaunch) => ({
             snapshot: room.value, state: roomState.value, roster: (event) => show("roster", event.currentTarget),
             rosterEnabled: current.capabilities.presence === "public", showFeed: showFeed.value,
             arrived: joinedNotice.value, outgoingEmote: outgoingEmote.value })]),
-        !cleanView.value && canWalk && renderWorldInteractions(panel),
+        (!cleanView.value && canWalk || anchored) && renderWorldInteractions(panel, anchored ? panelContent : null),
         !cleanView.value && !panel && followNotice.value && !room.value?.follow &&
           h("p", { class: "pixel-follow-feedback", role: "status" }, followNotice.value),
         alert.value && h("div", { class: "ambient-alert" }, h(Alert, { theme: "warning", message: alert.value, close: true,
           onClose: () => { alert.value = ""; } })),
         !panel && cameraError.value && h("div", { class: "camera-feedback", role: "status" }, cameraError.value),
-        !cleanView.value && canWalk && ((interaction && !worldMenu.value) || routeMessage.value || worldActionNotice.value || landmarkGuide.value) && h("div", { class: "hud-context", inert: panel ? true : undefined }, [
+        !cleanView.value && canWalk && ((interaction && !worldMenu.value && !desktopLayout.value) || routeMessage.value || worldActionNotice.value || landmarkGuide.value) && h("div", { class: "hud-context", inert: panel ? true : undefined }, [
           routeMessage.value && h("span", { class: "stroll-feedback", role: "status" }, routeMessage.value),
           worldActionNotice.value && h("span", { class: "stroll-feedback", role: "status" }, worldActionNotice.value),
           landmarkGuide.value && h("div", { class: "landmark-guide-hud", "aria-label": "地标带路" }, [
             h("strong", landmarkGuide.value.label),
             button("结束带路", stopLandmarkGuide, { icon: "close", iconOnly: true, variant: "text", size: "small" }),
           ]),
-          interaction && !worldMenu.value && button("互动", (event) => interact(interaction, event), { class: "hud-button interaction-button", "data-pixel-secret": "",
+          interaction && !worldMenu.value && !desktopLayout.value && button("互动", (event) => interact(interaction, event), { class: "hud-button interaction-button", "data-pixel-secret": "",
             "data-ripple": "rgba(255,255,255,.22)", title: interaction.name, "aria-expanded": interaction.key === worldMenu.value }),
         ]),
-        !cleanView.value && !worldMenu.value && h("footer", { class: "hud-bottom", inert: panel ? true : undefined }, [
+        !cleanView.value && !worldMenu.value && !anchored && h("footer", { class: "hud-bottom", inert: panel ? true : undefined }, [
           h("div", { class: "hud-actions" }, [
             canPhoto && button("拍照", () => takePhoto(), { icon: "camera", theme: "primary", disabled: !engineReady.value, class: "hud-button photo-button" }),
-            canWalk && button("聊天", (event) => show("chat", event.currentTarget), { icon: "chat", class: "hud-button" }),
+            canWalk && (!desktopLayout.value || canChat) && button("聊天", (event) => openChat(event.currentTarget), {
+              icon: "chat", class: "hud-button desktop-chat-button", "aria-keyshortcuts": "T" }),
           ]),
         ]),
-        panel && h("div", { class: ["panel-backdrop", panel === "share" && "pixel-share-backdrop", panelKeyboard.value > 0 && "keyboard-open"],
+        desktopLayout.value && canWalk && shortcutHint.value && !panel && !cleanView.value && !worldMenu.value &&
+          h("div", { class: "pixel-start-hint", "aria-label": "漫游快捷键" }, [
+            h("span", [h("kbd", "WASD"), "移动"]), h("span", [h("kbd", "E"), "互动"]),
+            h("span", [h("kbd", "M"), "全图"]),
+          ]),
+        panel && !anchored && h("div", { class: ["panel-backdrop", "pixel-panel-overlay-" + panel, panel === "share" && "pixel-share-backdrop", panelKeyboard.value > 0 && "keyboard-open"],
           style: { "--panel-keyboard": panelKeyboard.value + "px" },
           onClick: (event) => { if (event.target === event.currentTarget) close(); } },
-          h("section", { class: ["pixel-panel", "pixel-panel-" + panel], role: "dialog", "aria-modal": "true",
-            "aria-label": panelTitle }, [
-            h("header", { class: "panel-title" }, [
-              h("h1", panelTitle),
-              h("div", { class: "panel-title-actions" }, [
-                panel === "more" && !draftCampus && button("分享校园", () => openShare(null), { icon: "share", iconOnly: true, variant: "text" }),
-                canPhoto && allowsCampusShutter(panel) && button("拍照", () => takePhoto(), { icon: "camera", iconOnly: true, variant: "text", disabled: !engineReady.value }),
-                button("关闭", close, { icon: "close", iconOnly: true, variant: "text" }),
-              ]),
-            ]),
-            h("div", { class: "panel-body", ref: panelBody }, [
-              failedEngine && panel !== "share" && h("section", { class: "scene-recovery-inline", role: "status" }, recovery()),
-              panels[panel](),
-            ]),
-            (cameraError.value || actionMessage.value) && h("p", { class: "action-message", role: "status" }, cameraError.value || actionMessage.value),
-          ])),
+          panelContent),
       ]);
     };
   },

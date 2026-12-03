@@ -3,6 +3,7 @@ const DEAD_ZONE = 8;
 const WALK_REACH = 108;
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+const wheelPixels = (event, height) => event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
 
 export function walkVector(dx, dy) {
   const distance = Math.hypot(dx, dy);
@@ -126,9 +127,9 @@ export function connectPixelTouch(canvas, controls) {
     canvas.addEventListener(type, (event) => state.end(event.pointerId), options);
   }
   if (controls.wheel) canvas.addEventListener("wheel", (event) => {
-    if (!controls.canMove()) return;
+    if (!controls.canMove() || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
-    controls.setZoom(clamp(controls.getZoom() * Math.exp(-event.deltaY / 550), controls.min, controls.max));
+    controls.setZoom(clamp(controls.getZoom() * Math.exp(-wheelPixels(event, canvas.clientHeight) / 550), controls.min, controls.max));
   }, { ...options, passive: false });
   for (const name of ["blur", "resize", "pagehide"]) win.addEventListener(name, clear, options);
   doc.addEventListener("visibilitychange", clear, options);
@@ -152,12 +153,22 @@ export function connectAtlasControls(element, { getScale, setScale, onScroll }) 
     const after = clamp(value, 1, 2.75);
     if (Math.abs(after - before) < 0.003) return;
     const position = { x: x - bounds.left, y: y - bounds.top };
+    const map = element.querySelector?.("svg");
+    const mapBounds = map?.getBoundingClientRect();
+    const origin = mapBounds?.width && mapBounds.height ? {
+      x: (x - mapBounds.left) / mapBounds.width, y: (y - mapBounds.top) / mapBounds.height,
+    } : null;
     const left = (element.scrollLeft + position.x) * after / before - position.x;
     const top = (element.scrollTop + position.y) * after / before - position.y;
     const ticket = ++adjustment;
     setScale(after);
     requestAnimationFrame(() => {
-      if (ticket === adjustment && !controller.signal.aborted) element.scrollTo(left, top);
+      if (ticket !== adjustment || controller.signal.aborted) return;
+      if (origin && map.isConnected) {
+        const next = map.getBoundingClientRect();
+        element.scrollTo(element.scrollLeft + next.left + origin.x * next.width - x,
+          element.scrollTop + next.top + origin.y * next.height - y);
+      } else element.scrollTo(left, top);
     });
   }
   function fingers(touches) {
@@ -167,8 +178,9 @@ export function connectAtlasControls(element, { getScale, setScale, onScroll }) 
       x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
   }
   element.addEventListener("wheel", (event) => {
+    if (event.ctrlKey || event.metaKey) return;
     event.preventDefault();
-    updateScale(getScale() * Math.exp(-event.deltaY / 470), event.clientX, event.clientY);
+    updateScale(getScale() * Math.exp(-wheelPixels(event, element.clientHeight) / 470), event.clientX, event.clientY);
   }, { ...events, passive: false });
   element.addEventListener("touchstart", (event) => {
     const current = fingers(event.touches);
@@ -196,14 +208,18 @@ export function connectAtlasControls(element, { getScale, setScale, onScroll }) 
     const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
     if (!blockClick && Math.hypot(dx, dy) < 5) return;
     blockClick = true;
+    element.classList?.add("atlas-dragging");
     element.scrollTo(drag.left - dx, drag.top - dy);
   }, events);
-  for (const name of ["pointerup", "pointercancel"]) element.ownerDocument.addEventListener(name, () => { drag = null; }, events);
+  function finishDrag() { drag = null; element.classList?.remove("atlas-dragging"); }
+  element.ownerDocument.addEventListener("pointerup", finishDrag, events);
+  element.ownerDocument.addEventListener("pointercancel", () => { blockClick = false; finishDrag(); }, events);
+  element.ownerDocument.defaultView?.addEventListener("blur", () => { blockClick = false; finishDrag(); }, events);
   element.addEventListener("click", (event) => {
-    if (!blockClick) return;
+    if (!blockClick || event.detail === 0) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     blockClick = false;
   }, { ...events, capture: true });
-  return () => controller.abort();
+  return () => { finishDrag(); controller.abort(); };
 }

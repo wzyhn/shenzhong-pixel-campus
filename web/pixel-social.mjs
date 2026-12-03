@@ -356,7 +356,7 @@ export function channelPanel(params) {
   const canModerate = connected && viewer && snapshot.canRead;
   return [
     h("p", { class: "muted" }, snapshot.mode === "preview" ? "本机联调房 · 仅用于验证互动" : "校园公屏"),
-    snapshot.canRead && h("div", { class: "pixel-chat-history", ref: historyRef, role: "log", "aria-label": "校园公屏历史" },
+    snapshot.canRead && h("div", { class: "pixel-chat-history", ref: historyRef, role: "log", tabindex: 0, "aria-label": "校园公屏历史" },
       snapshot.messages.length ? snapshot.messages.map((message) => h("article", { class: "pixel-chat-row", key: message.id }, [
         h("div", { class: "pixel-chat-row-body", "data-pixel-private": "" }, [
           h("strong", message.author.nickname),

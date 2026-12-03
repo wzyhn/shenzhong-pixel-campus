@@ -151,14 +151,6 @@ export function activateGrid(canvas, scene, onMove, onView) {
 
   const lifecycle = new AbortController();
   const events = { signal: lifecycle.signal };
-  addEventListener("keydown", (event) => {
-    const key = event.key.toLowerCase();
-    if (!suspended && !/input|textarea|select/i.test(event.target?.tagName) && (keys[key] || key === "shift")) {
-      event.preventDefault();
-      held.add(key);
-    }
-  }, events);
-  addEventListener("keyup", (event) => held.delete(event.key.toLowerCase()), events);
   addEventListener("blur", clear, events);
   document.addEventListener("visibilitychange", clear, events);
   const input = connectPixelTouch(canvas, {
@@ -186,6 +178,11 @@ export function activateGrid(canvas, scene, onMove, onView) {
   return {
     point: () => ({ ...actor }),
     modal(value) { suspended = value; clear(); },
+    key(type, event) {
+      const key = event.key.toLowerCase();
+      if (type === "keyup") held.delete(key);
+      else if (!suspended && (keys[key] || key === "shift")) held.add(key);
+    },
     clear,
     canStand: (point) => isWalkable(scene, point),
     setPeers(value) { peers = value; },

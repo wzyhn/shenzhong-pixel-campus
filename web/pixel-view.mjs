@@ -69,7 +69,7 @@ const deepMainRoads = [
   [544, 960, 32, 1024], [1072, 160, 32, 1824], [1568, 48, 32, 1936], [1904, 160, 32, 1824],
 ];
 
-export function miniCampusMap(scene, { player, target, trail, peers = [], onClick }) {
+export function miniCampusMap(scene, { player, target, trail, peers = [], onClick, showArtwork = false }) {
   const { width, height } = scene.world;
   const markerSize = Math.max(width, height) / 43;
   const deepzhong = scene.engine === "b401" && width === 1984 && height === 2176;
@@ -81,11 +81,13 @@ export function miniCampusMap(scene, { player, target, trail, peers = [], onClic
       "stroke-width": Math.max(width, height) / 68, "stroke-linejoin": "round", "stroke-linecap": "round",
     }));
   const places = scene.features.filter(({ kind, status }) => kind === "place" && status === "active");
+  const artwork = showArtwork && scene.assetSet ? assetURL(scene, "atlas.png") : "";
   return h(Button, { class: "pixel-minimap", "aria-label": "全图", onClick }, { default: () => [
     h("svg", { viewBox: `0 0 ${width} ${height}`, class: "pixel-minimap-art", "aria-hidden": "true" }, [
       h("rect", { ...boundary, fill: "#243b3d", stroke: "#789692", "stroke-width": markerSize * 0.38, class: "pixel-minimap-boundary" }),
-      ...roads,
-      ...places.map(({ id, geometry }) => h("circle", { key: id, cx: geometry.points[0].x, cy: geometry.points[0].y,
+      artwork && h("image", { href: artwork, width, height, class: "pixel-minimap-artwork" }),
+      ...(!artwork ? roads : []),
+      ...(!artwork ? places : []).map(({ id, geometry }) => h("circle", { key: id, cx: geometry.points[0].x, cy: geometry.points[0].y,
         r: markerSize * 0.41, fill: "#a3b6ab", class: "pixel-minimap-place" })),
       trail?.length > 1 && h("polyline", { points: trail.map(({ x, y }) => x + "," + y).join(" "),
         class: "pixel-minimap-route", fill: "none", stroke: "#99ebc9", "stroke-width": markerSize * 0.52,
@@ -103,7 +105,7 @@ export function miniCampusMap(scene, { player, target, trail, peers = [], onClic
   ] });
 }
 
-export function atlas(scene, { features, selected, player, onPick, onPoint, scale = 1, edit = false, points = [], vertices, onVertexMove, peers = [], trail = [], viewRef, artwork } = {}) {
+export function atlas(scene, { features, selected, player, onPick, onPoint, scale = 1, fitWidth = 0, edit = false, points = [], vertices, onVertexMove, peers = [], trail = [], viewRef, artwork } = {}) {
   const { width, height } = scene.world;
   function coordinate(event, svg) {
     const rect = svg.getBoundingClientRect();
@@ -114,7 +116,7 @@ export function atlas(scene, { features, selected, player, onPick, onPoint, scal
   }
   function position(event) { onPoint?.(coordinate(event, event.currentTarget)); }
   return h("div", { class: "atlas-scroll", ref: viewRef }, h("svg", {
-    viewBox: `0 0 ${width} ${height}`, style: { width: `${scale * 100}%`, aspectRatio: width + "/" + height },
+    viewBox: `0 0 ${width} ${height}`, style: { width: fitWidth ? `${fitWidth * scale}px` : `${scale * 100}%`, aspectRatio: width + "/" + height },
     class: ["atlas", edit && "atlas-edit"], onClick: onPoint ? position : null,
     "aria-label": scene.name + "校园全图", role: "img",
   }, [
