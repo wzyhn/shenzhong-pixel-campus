@@ -704,7 +704,7 @@ const player = (nativeLaunch) => ({
       if (event.key !== browserAccountSignal || !browserAccountModes.value.length) return;
       stopBrowserCheck();
       nextBrowserCheck = 0;
-      setBrowserAccount(null);
+      // A delayed notification may concern an earlier grant. Verify the Cookie before resetting the room.
       void refreshBrowserAccount(true);
     }
 

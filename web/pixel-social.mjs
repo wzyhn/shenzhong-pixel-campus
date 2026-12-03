@@ -195,13 +195,15 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
     // read can discover room availability without starting presence.
     requestedRoom = true;
     busy = true;
+    const revision = networkRevision;
     if (!hidden) void readRoster();
     const currentTab = !hidden && latest.mode === "preview" && latest.viewer && latest.presence ? (tab ??= crypto.randomUUID()) : undefined;
     try {
       const point = latest.positionPublic ? getPosition() : undefined;
       await execute(currentTab ? { action: "heartbeat", tab: currentTab, point } : null);
     } catch (error) {
-      if (controller.signal.aborted || pageHidden || document.hidden || (currentTab && currentTab !== tab)) return;
+      if (revision !== networkRevision || controller.signal.aborted || pageHidden || document.hidden ||
+          (currentTab && currentTab !== tab)) return;
       if (error.sessionExpired) return;
       // Expire transient positions and detach old permissions until the next session check.
       showOffline();
@@ -209,7 +211,8 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
       busy = false;
       if (!controller.signal.aborted && !pageHidden && !document.hidden && navigator.onLine !== false) {
         clearTimeout(next);
-        next = setTimeout(tick, latest.mode === "closed" ? 11000 : latest.viewer ? 2300 : 4900);
+        const delay = revision !== networkRevision ? 0 : latest.mode === "closed" ? 11000 : latest.viewer ? 2300 : 4900;
+        next = setTimeout(tick, delay);
       }
     }
   }
