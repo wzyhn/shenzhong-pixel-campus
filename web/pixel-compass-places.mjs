@@ -16,6 +16,16 @@ const compassPlaces = [
     evidenceVersion: 1,
     source: "https://www.hbszzx.com/newsinfo/9079233.html",
   },
+  ...["field", "main-teaching", "east-teaching", "zhigu-garden", "basketball", "canteen", "library",
+    "red-century-square", "wenrui-garden"].map((placeId) => ({
+    poiId: "shenzhou-" + placeId,
+    schoolId: "hs-f26dd337e0",
+    campusId: compassPixelCampusID,
+    placeId,
+    mapCampusId: compassPixelCampusID,
+    mapPlaceId: placeId,
+    accuracy: "approximate",
+  })),
 ];
 
 export function reviewedCompassPlace(scene, feature) {
@@ -24,6 +34,12 @@ export function reviewedCompassPlace(scene, feature) {
     approved.schoolId === scene.schoolId && approved.campusId === scene.id &&
     approved.placeId === feature.id &&
     (approved.accuracy === "verified" || feature.real.accuracy === approved.accuracy));
+}
+
+function candidateCompassPlace(scene, feature) {
+  if (feature.real) return reviewedCompassPlace(scene, feature);
+  return compassPlaces.find((approved) => approved.schoolId === scene.schoolId && approved.campusId === scene.id &&
+    approved.placeId === feature.id);
 }
 
 export function coldCompassMapURL(slug, placeId) {
@@ -68,7 +84,11 @@ export function readCompassPlaceFacts(value) {
       value.places.length > 1200 || value.places.some((place) =>
         !place || ![place.campusId, place.poiId, place.placeId].every(sceneKey) ||
         !text(place.mapName, 80) || !["estimated", "verified"].includes(place.positionStatus) ||
+        (place.mapLabel !== undefined && !text(place.mapLabel, 80)) ||
+        (place.description !== undefined && !text(place.description, 180)) ||
         (place.positionStatus === "estimated" && (!Number.isFinite(place.uncertaintyM) || place.uncertaintyM <= 0)) ||
+        (place.tabs !== undefined && (!Array.isArray(place.tabs) || place.tabs.length > 2 ||
+          new Set(place.tabs).size !== place.tabs.length || place.tabs.some((tab) => !["guide", "talk"].includes(tab)))) ||
         !Array.isArray(place.sources) || !place.sources.length || place.sources.length > 8 || !place.sources.every(source))) {
     throw sceneError("Compass 地点资料格式无效");
   }
@@ -84,15 +104,24 @@ export function readCompassPlaceFacts(value) {
 export function projectCompassPlaceFacts(record, catalogue) {
   if (!catalogue) return record;
   const places = {};
-  for (const feature of record.scene.features) {
-    const binding = feature.status === "active" && reviewedCompassPlace(record.scene, feature);
+  let linked = false;
+  const features = record.scene.features.map((feature) => {
+    const binding = feature.kind === "place" && feature.status === "active" && candidateCompassPlace(record.scene, feature);
     const facts = binding && catalogue.get(binding.mapCampusId, binding.poiId, binding.mapPlaceId);
-    if (!facts || (facts.positionStatus === "verified" && binding.accuracy !== "verified")) continue;
-    const { mapName, positionStatus, uncertaintyM } = facts;
+    if (!facts || (facts.positionStatus === "verified" && binding.accuracy !== "verified")) return feature;
+    const { mapName, mapLabel, positionStatus, uncertaintyM, description, tabs } = facts;
     places[feature.id] = {
-      mapName, positionStatus, ...(positionStatus === "estimated" && { uncertaintyM }),
+      mapName, ...(mapLabel && { mapLabel }), positionStatus, ...(positionStatus === "estimated" && { uncertaintyM }),
+      ...(description && { description }), ...(tabs?.length && { tabs: [...tabs] }),
       sources: facts.sources.map(({ title, url }) => ({ title, url })),
     };
-  }
-  return Object.keys(places).length ? { ...record, placeFacts: { sourceSha256: catalogue.sourceSha256, places } } : record;
+    if (feature.real) return feature;
+    linked = true;
+    return { ...feature, real: { poiId: binding.poiId, accuracy: binding.accuracy } };
+  });
+  if (!Object.keys(places).length) return record;
+  return {
+    ...record, ...(linked && { scene: { ...record.scene, features } }),
+    placeFacts: { sourceSha256: catalogue.sourceSha256, places },
+  };
 }

@@ -174,3 +174,20 @@ test("public map facts follow the reviewed place and expose only the published p
   }
   assert.throws(() => facts({ ...place, sources: [{ title: "错误来源", url: "http://example.com" }] }), /资料格式无效/);
 });
+
+test("published site facts bind an existing Deepzhong location without rewriting the approved scene", () => {
+  const campusId = "shenzhou-changjiang-east-road";
+  const place = { id: "library", kind: "place", status: "active" };
+  const record = { scene: { id: campusId, schoolId: "hs-f26dd337e0", features: [place, { ...place, id: "lab" }] } };
+  const row = { campusId, placeId: "library", poiId: "shenzhou-library", mapName: "图书楼",
+    positionStatus: "estimated", uncertaintyM: 25, tabs: ["guide", "talk"],
+    sources: [{ title: "校方开放日", url: "https://www.hbszzx.com/newsinfo/6080028.html" }] };
+  const feed = (rows) => readCompassPlaceFacts({ schema: 1, sourceSha256: "2".repeat(64), places: rows });
+  const linked = projectCompassPlaceFacts(record, feed([row]));
+  assert.deepEqual(linked.scene.features[0].real, { poiId: row.poiId, accuracy: "approximate" });
+  assert.deepEqual(linked.placeFacts.places.library.tabs, ["guide", "talk"]);
+  assert.equal(record.scene.features[0].real, undefined);
+  assert.equal(linked.scene.features[1].real, undefined);
+  assert.equal(projectCompassPlaceFacts(record, feed([{ ...row, campusId: "other-campus" }])), record);
+  assert.throws(() => feed([{ ...row, tabs: ["reviews"] }]), /资料格式无效/);
+});

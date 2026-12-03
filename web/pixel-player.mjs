@@ -1023,13 +1023,17 @@ const player = (nativeLaunch) => ({
       if (place) {
         const stop = checkInStops.value.find(({ id }) => id === place.id);
         const binding = reviewedCompassPlace(scene.value, place);
+        const contentTabs = binding && mini ? compassPlaces.value[place.id]?.tabs || [] : [];
+        const openReal = (tab) => {
+          openPlace(place.id, { fromWorld: true });
+          realMap(place, tab);
+        };
         return [
           canSignAt(stop) && { text: "签到", icon: "check", primary: true, run: () => checkIn(stop) },
           { text: "详情", icon: "info", run: () => openPlace(place.id, { fromWorld: true }) },
-          { text: binding ? "真实地图" : "真实校区", icon: "location", run() {
-            openPlace(place.id, { fromWorld: true });
-            realMap(place);
-          } },
+          binding && { text: "校园地图", icon: "location", run: () => openReal("") },
+          contentTabs.includes("guide") && { text: "指南", icon: "info", run: () => openReal("guide") },
+          contentTabs.includes("talk") && { text: "说说", icon: "chat", run: () => openReal("talk") },
           !draftCampus && { text: "分享", icon: "share", run: () => openShare(place) },
         ].filter(Boolean);
       }
@@ -1048,7 +1052,7 @@ const player = (nativeLaunch) => ({
       const startAngle = options.length === 2 ? Math.PI / 2 : 0;
       return worldAnchor("menu", target.key, target.name + "互动选项", anchor, [
         h("div", { class: "pixel-ring-origin", "aria-hidden": "true" }),
-        h("div", { class: "pixel-ring-menu" }, options.map((action, index) => {
+        h("div", { class: ["pixel-ring-menu", options.length > 4 && "pixel-ring-menu-wide"] }, options.map((action, index) => {
           const angle = startAngle + 2 * Math.PI * index / options.length;
           return button(action.text, () => {
             if (drawer.value || document.hidden || worldMenu.value !== target.key) return;
@@ -1795,8 +1799,10 @@ const player = (nativeLaunch) => ({
       mapReturnPending.value = false;
     }
 
-    function realMap(place) {
+    function realMap(place, tab = "") {
       if (drawer.value !== "place" || selected.value !== place.id || mapReturnPending.value) return;
+      const binding = reviewedCompassPlace(scene.value, place);
+      if (tab && !(binding && ["guide", "talk"].includes(tab) && compassPlaces.value[place.id]?.tabs?.includes(tab))) return;
       const api = window.wx?.miniProgram;
       function unavailable() {
         if (drawer.value === "real") return;
@@ -1806,10 +1812,10 @@ const player = (nativeLaunch) => ({
       if (mapReturnAttempt || !mini || !window.WeixinJSBridge || document.hidden ||
           (openedFromHome ? !api?.navigateBack || !api.postMessage : !api?.reLaunch)) return unavailable();
 
-      const binding = reviewedCompassPlace(scene.value, place);
       const campusId = binding?.mapCampusId || scene.value.id;
       const query = new URLSearchParams({ view: "map", campus: campusId });
       if (binding) query.set("place", binding.mapPlaceId);
+      if (tab) query.set("tab", tab);
       const panel = drawer.value;
       const viewedPlace = selected.value;
       const stillOpen = () => lifespan && !document.hidden && drawer.value === panel && selected.value === viewedPlace;
@@ -1827,7 +1833,7 @@ const player = (nativeLaunch) => ({
       const fail = () => { if (!attempt.accepted) failed(true); };
       try {
         if (openedFromHome) {
-          api.postMessage({ data: { type: "compass-pixel-map", campusId, place: binding?.poiId || "" } });
+          api.postMessage({ data: { type: "compass-pixel-map", campusId, place: binding?.poiId || "", ...(tab && { tab }) } });
           api.navigateBack({ delta: 1, success, fail });
         } else {
           api.reLaunch({ url: "/pages/index/index?" + query, success, fail });
@@ -2058,8 +2064,9 @@ const player = (nativeLaunch) => ({
         place.description && h("p", { class: "muted" }, place.description),
         !place.description && h("p", { class: "muted" }, "这里在校园全图中，认识位置后可以继续逛。"),
         facts ? h("div", { class: "place-facts", "aria-label": "真实地点资料" }, [
-          h("p", "校方称「" + facts.mapName + "」" + (facts.positionStatus === "estimated"
-            ? " · 定位误差约 " + facts.uncertaintyM + " 米" : "")),
+          h("p", "校园地图 · " + facts.mapName + (facts.positionStatus === "estimated"
+            ? " · 示意位置（范围约 " + facts.uncertaintyM + " 米）" : "")),
+          facts.description && h("p", facts.description),
           h("div", { class: "place-sources" }, facts.sources.map(({ title, url }) =>
             h("a", { href: url, target: "_blank", rel: "noopener noreferrer", key: url }, title))),
         ]) : binding && place.real.accuracy === "approximate" && h("p", { class: "muted" }, "真实位置仅作约略参考"),
@@ -2068,9 +2075,14 @@ const player = (nativeLaunch) => ({
         !worldPlaceDetails.value && h("div", { class: "panel-actions" }, [
           canTravel && !confirming && button("带路", () => guideTo(place), { icon: "map", theme: "primary" }),
           canTravel && !confirming && button("前往", () => { confirmPlace.value = place.id; }, { variant: "outline" }),
+          !draftCampus && button("分享", () => openShare(place), { icon: "share", variant: "text" }),
+        ]),
+        !draftCampus && (binding || !worldPlaceDetails.value) && h("div", { class: "panel-actions", "aria-label": "校园地点服务" }, [
           button(binding ? "在真实地图看" : "看真实校区", () => realMap(place),
             { icon: "location", variant: "outline", disabled: mapReturnPending.value }),
-          !draftCampus && button("分享", () => openShare(place), { icon: "share", variant: "text" }),
+          ...(binding && mini ? (facts?.tabs || []).filter((tab) => ["guide", "talk"].includes(tab)).map((tab) =>
+            button(tab === "guide" ? "指南" : "说说", () => realMap(place, tab),
+              { icon: tab === "guide" ? "info" : "chat", variant: "text", disabled: mapReturnPending.value })) : []),
         ]),
         confirming && h("div", { class: "place-confirmation", role: "group", "aria-label": "确认前往" }, [
           h("p", "将角色移动到" + place.name + "的安全落点。"),
@@ -2177,11 +2189,15 @@ const player = (nativeLaunch) => ({
     function realPanel() {
       const place = picked();
       const binding = reviewedCompassPlace(scene.value, place);
+      const facts = binding && compassPlaces.value[place.id];
+      const mapLabel = facts?.mapLabel || facts?.mapName || place?.name;
       return [
         h("p", scene.value.schoolName + " · " + scene.value.name),
-        binding && h("p", { class: "muted" }, "校园地图地点 · " + place.name),
+        binding && h("p", { class: "muted" }, "校园地图地点 · " + mapLabel),
         scene.value.slug === "shenzhong" && h("p", { class: "muted" }, "河北省衡水市深州市长江东路"),
-        h("p", { class: "muted" }, mini ? "当前小程序连接不可用，请用系统返回。" : "可在「校里校外」微信小程序搜索校名，查看真实地图与学校资料。"),
+        h("p", { class: "muted" }, mini ? "当前小程序连接不可用，请用系统返回。"
+          : binding ? `在「校里校外」微信小程序打开这所学校，在校园地图中选择「${mapLabel}」。`
+            : "可在「校里校外」微信小程序搜索校名，查看真实地图与学校资料。"),
       ];
     }
     function talkPanel() {
@@ -2344,14 +2360,14 @@ const player = (nativeLaunch) => ({
         alert.value && h("div", { class: "ambient-alert" }, h(Alert, { theme: "warning", message: alert.value, close: true,
           onClose: () => { alert.value = ""; } })),
         !panel && cameraError.value && h("div", { class: "camera-feedback", role: "status" }, cameraError.value),
-        !cleanView.value && canWalk && (interaction || routeMessage.value || worldActionNotice.value || landmarkGuide.value) && h("div", { class: "hud-context", inert: panel ? true : undefined }, [
+        !cleanView.value && canWalk && ((interaction && !worldMenu.value) || routeMessage.value || worldActionNotice.value || landmarkGuide.value) && h("div", { class: "hud-context", inert: panel ? true : undefined }, [
           routeMessage.value && h("span", { class: "stroll-feedback", role: "status" }, routeMessage.value),
           worldActionNotice.value && h("span", { class: "stroll-feedback", role: "status" }, worldActionNotice.value),
           landmarkGuide.value && h("div", { class: "landmark-guide-hud", "aria-label": "地标带路" }, [
             h("strong", landmarkGuide.value.label),
             button("结束带路", stopLandmarkGuide, { icon: "close", iconOnly: true, variant: "text", size: "small" }),
           ]),
-          interaction && button("互动", (event) => interact(interaction, event), { class: "hud-button interaction-button", "data-pixel-secret": "",
+          interaction && !worldMenu.value && button("互动", (event) => interact(interaction, event), { class: "hud-button interaction-button", "data-pixel-secret": "",
             "data-ripple": "rgba(255,255,255,.22)", title: interaction.name, "aria-expanded": interaction.key === worldMenu.value }),
         ]),
         !cleanView.value && !worldMenu.value && h("footer", { class: "hud-bottom", inert: panel ? true : undefined }, [

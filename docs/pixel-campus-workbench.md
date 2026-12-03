@@ -54,11 +54,11 @@ node scripts/pixel-campus.mjs source-fingerprint .build/pixel-sample <校区ID> 
 
 普通场景和素材读取以当前获准版本为准。工作台编辑图层时用现有凭据看素材，草稿试玩用绑定到本机端口、校区和保存版本的 30 分钟会话。改版后重新从工作台打开试玩。已导出的旧版本随部署替换，联网后浏览器按原有离线缓存撤回机制清理。
 
-深中访问 `/c/shenzhong`，图书馆是 `/c/shenzhong/p/library`。保留主页 `#place=library` 兼容。合成校区访问 `/c/workbench-fixture`。位置、真实绑定、可站脚点分开维护。现有原生目录中使用约略位置的深中西南门，仍按现有学校和地点 ID 对接。其他深中像素地点默认回真实校区。
+深中访问 `/c/shenzhong`，图书馆是 `/c/shenzhong/p/library`。保留主页 `#place=library` 兼容。合成校区访问 `/c/workbench-fixture`。位置、真实绑定、可站脚点分开维护。深中的校门、运动场、教学设施和景观按与 Compass 共用的地点 ID 对接。没有实地对应记录的地点仍可在像素校园浏览。
 
 草稿可记录待核查的真实 POI。发布、回退和导出会按 Compass 已核验的学校、校区、像素地点、真实 POI 和位置精度检查绑定。每个入口或互动锚点登记一条记录，可共用一个真实地点。跨校区的共享地点也需要对应记录。已发布的旧版本若有关联错误，地点仍可浏览，关联入口会收起。补录真实绑定时以 Compass 的校区地点记录为依据，核验后更新 `web/pixel-compass-places.mjs`。工作台会显示来源、日期和版本。深中西南门目前以约略参考位置开放。
 
-从同一 Compass 原生候选导出只读的地点资料。它只带现有地点名称、精度和来源链接，随着公开场景一起版本化。提供资料文件时，服务和发布器只在学校、校区和地点对应的情况下展示。缺少资料仍可游览。
+从同一 Compass 原生候选导出只读的地点资料，和公开场景一起发布。资料包含地点名称、精度、来源与候选已开放的栏目。资料与学校、校区和地点均匹配时，播放器才会加入对应的真实地图操作。小程序内的指南和说说打开该地点原有的栏目，写入继续由 Compass 账号权限和内容审核处理。
 
 ```powershell
 node <Compass工程>/apps/miniprogram-compass/scripts/export-pixel-place-facts.mjs <已启用校园的候选项目> .build/place-facts.json
