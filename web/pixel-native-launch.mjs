@@ -1,7 +1,7 @@
 import { createPixelAccountHandoff, isNativePixelLaunchReference } from "./pixel-account.mjs";
 
 const campusID = /^[a-z0-9][a-z0-9-]{0,79}$/;
-const launchKeys = ["compassLaunch", "compassCampus"];
+const launchKeys = ["compassLaunch", "compassCampus", "compassRecovery"];
 const protectedQueryKey = "compassEntry";
 const protectedHistoryKey = "pixelProtectedEntry";
 const terminalStates = new Set(["denied", "cancelled", "expired"]);
@@ -11,9 +11,11 @@ export function consumeNativePixelLaunch(browserLocation, browserHistory) {
   const fragment = new URLSearchParams(url.hash.slice(1));
   const references = fragment.getAll("compassLaunch");
   const campuses = fragment.getAll("compassCampus");
+  const recoveries = fragment.getAll("compassRecovery");
+  const entrances = fragment.getAll("compassReturn");
   const protectedMarkers = url.searchParams.getAll(protectedQueryKey);
   const misplaced = launchKeys.some((key) => url.searchParams.has(key));
-  const marked = references.length || campuses.length || misplaced;
+  const marked = references.length || campuses.length || recoveries.length || misplaced;
   const entry = browserHistory.state;
   if (!marked) return protectedMarkers.length || entry?.[protectedHistoryKey] === true ? { scrubbed: true } : null;
 
@@ -30,7 +32,11 @@ export function consumeNativePixelLaunch(browserLocation, browserHistory) {
   const invalidMarker = protectedMarkers.length && (protectedMarkers.length !== 1 || protectedMarkers[0] !== "1");
   if (misplaced || invalidMarker || hosts.length !== 1 || hosts[0] !== "mini" || references.length !== 1 || campuses.length !== 1 ||
       !isNativePixelLaunchReference(references[0]) || !campusID.test(campuses[0])) return { scrubbed: true };
-  return { scrubbed: true, reference: references[0], campus: campuses[0] };
+  const launch = { scrubbed: true, reference: references[0], campus: campuses[0] };
+  if (recoveries.length === 1 && recoveries[0] === "1" && entrances.length === 1 && entrances[0] === "home") {
+    launch.recovery = true;
+  }
+  return launch;
 }
 
 export function createNativePixelHandoff({ launch, origin, openConfirmation, hidden, fetchImpl, now = Date.now, timeout = 30000 }) {

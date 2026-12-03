@@ -26,6 +26,8 @@ import { campusCheckInDate, canCheckInAtStop, restoreStroll, saveStroll, strollC
 import { createPixelAccountHandoff, hasPixelAccountHandoff, logoutPixelAccount, lookupPixelBrowserAccount,
   pixelAccountPrincipal, readPublishedBrowserModes } from "./pixel-account.mjs";
 import { createNativePixelHandoff } from "./pixel-native-launch.mjs";
+import { hasNativeCampusRecovery, miniProgramBridge, miniProgramReturn, miniSDK, openNativeCampusRecovery } from "./pixel-mini-bridge.mjs";
+import { readNativePixelScene, startPixelEngineProbe } from "./pixel-startup.mjs";
 import { livePresenceEmotes } from "./pixel-presence.mjs";
 import { campusPoseKey, decodeCampusPose, encodeCampusPose } from "./pixel-progress.mjs";
 import { createLandmarkGuide } from "./pixel-landmark-guide.mjs";
@@ -74,63 +76,6 @@ function loadCamera() {
   return cameraModule;
 }
 
-function miniSDK() {
-  if (!mini || window.wx?.miniProgram) return;
-  const existing = document.querySelector("#campus-wx-sdk");
-  if (existing) return existing;
-  const script = document.createElement("script");
-  script.id = "campus-wx-sdk";
-  script.src = "https://res.wx.qq.com/open/js/jweixin-1.6.0.js";
-  script.async = true;
-  script.addEventListener("error", () => script.remove(), { once: true });
-  document.head.append(script);
-  return script;
-}
-
-function miniProgramBridge(method, signal) {
-  const failure = () => new Error("暂时无法连接小程序，可以重试");
-  if (signal?.aborted) return Promise.reject(failure());
-  const api = window.wx?.miniProgram;
-  if (typeof api?.[method] === "function") return Promise.resolve(api);
-  const script = miniSDK();
-  if (!script) return Promise.reject(failure());
-  return new Promise((resolve, reject) => {
-    const clear = () => {
-      clearTimeout(timer);
-      script.removeEventListener("load", loaded);
-      script.removeEventListener("error", failed);
-      signal?.removeEventListener("abort", failed);
-    };
-    const failed = () => { clear(); reject(failure()); };
-    const loaded = () => {
-      const current = window.wx?.miniProgram;
-      if (typeof current?.[method] !== "function") { failed(); return; }
-      clear();
-      resolve(current);
-    };
-    const timer = setTimeout(() => { script.remove(); failed(); }, 6000);
-    script.addEventListener("load", loaded, { once: true });
-    script.addEventListener("error", failed, { once: true });
-    signal?.addEventListener("abort", failed, { once: true });
-  });
-}
-
-function miniProgramReturn(api, method, target, signal) {
-  return new Promise((resolve) => {
-    if (signal.aborted) { resolve("unknown"); return; }
-    const finish = (outcome) => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", interrupted);
-      resolve(outcome);
-    };
-    const interrupted = () => finish("unknown");
-    const timer = setTimeout(interrupted, 5000);
-    signal.addEventListener("abort", interrupted, { once: true });
-    try { api[method]({ ...target, success: () => finish("opened"), fail: () => finish("failed") }); }
-    catch { finish("failed"); }
-  });
-}
-
 function allowsCampusShutter(panel) {
   return panel !== "photo" && panel !== "share" && panel !== "signin";
 }
@@ -162,6 +107,9 @@ const player = (nativeLaunch) => ({
     const alert = ref("");
     const nativeReturnOnly = ref(false);
     const nativeReturning = ref(false);
+    const nativeRecovering = ref(false);
+    const nativeRecoveryError = ref("");
+    const canRecoverNatively = hasNativeCampusRecovery(nativeLaunch);
     const nativeView = nativeLaunch && new AbortController();
     const nativeHandoff = nativeLaunch && createNativePixelHandoff({ launch: nativeLaunch, origin: location.origin,
       hidden: () => document.hidden,
@@ -1295,11 +1243,15 @@ const player = (nativeLaunch) => ({
       frameAttempt.value++;
     }
     function startB401(element) {
-      const deadline = performance.now() + 18_000;
+      const cleanup = [];
+      function stop() {
+        for (const release of cleanup.splice(0).reverse()) {
+          try { release(); } catch {}
+        }
+      }
       function fail() {
-        clearInterval(poll);
         try { persistPose(true); } catch {}
-        try { engine?.stop?.(); } catch {}
+        stop();
         engine = null;
         engineReady.value = false;
         engineBoot.value = "error";
@@ -1309,24 +1261,21 @@ const player = (nativeLaunch) => ({
         autoMotion = false;
         stopLandmarkGuide();
       }
-      const poll = setInterval(() => {
-        if (!lifespan || frame.value !== element) return clearInterval(poll);
-        let child, runtime, game;
-        try {
-          child = element.contentWindow;
-          runtime = child?.__ppEngine;
-          game = child?.PPGame;
-          if (!runtime || !game?.isEntered()) {
-            if (performance.now() >= deadline ||
-                (loadedFrames.has(element) && child?.location.href !== "about:blank" && (!runtime || !game))) fail();
-            return;
-          }
-        } catch { fail(); return; }
+      return startPixelEngineProbe(() => {
+        if (!lifespan || frame.value !== element) return "stop";
+        const child = element.contentWindow;
+        const runtime = child?.__ppEngine;
+        const game = child?.PPGame;
+        if (!runtime || !game?.isEntered()) {
+          return loadedFrames.has(element) && child?.location.href !== "about:blank" && (!runtime || !game)
+            ? "failed" : "waiting";
+        }
         if (!engine) {
           child.__compassStand = (x, y) => isWalkable(scene.value, { x, y });
           // Old workbench assets still have the original autosave. A private managed visit blocks it.
           if (!child.__compassManagedPose) child.ppInvite = { compassManaged: true };
           const peers = connectB401PeerLayer(child, runtime, syncWorldInteractions);
+          cleanup.push(() => peers?.stop());
           const moveKeys = new Set();
           let moveStick = false, movingSinceSample = false;
           const currentPoint = () => {
@@ -1362,13 +1311,19 @@ const player = (nativeLaunch) => ({
             setZoom: (value) => runtime.setCompassZoom(value),
             min: 1, max: 2.6,
           });
-          child.addEventListener("keydown", sceneShortcut, true);
-          child.addEventListener("pointerdown", dismissWorldMenu, true);
-          child.addEventListener("pointerdown", focusDesktopStage, true);
-          child.addEventListener("keydown", trackKey, true);
-          child.addEventListener("keyup", trackKey, true);
+          cleanup.push(() => touch.stop());
           const clearMovement = () => { moveKeys.clear(); moveStick = false; movingSinceSample = false; touch.clear(); runtime.clearInput(); };
-          child.addEventListener("blur", clearMovement);
+          cleanup.push(clearMovement);
+          function listen(type, handler, capture = false) {
+            child.addEventListener(type, handler, capture);
+            cleanup.push(() => child.removeEventListener(type, handler, capture));
+          }
+          listen("keydown", sceneShortcut, true);
+          listen("pointerdown", dismissWorldMenu, true);
+          listen("pointerdown", focusDesktopStage, true);
+          listen("keydown", trackKey, true);
+          listen("keyup", trackKey, true);
+          listen("blur", clearMovement);
           function restorePose(point) {
             const target = { x: point.x / 32, y: point.y / 32 };
             if (!runtime.canStand(target.x, target.y)) return false;
@@ -1412,15 +1367,7 @@ const player = (nativeLaunch) => ({
               child.window.dispatchEvent(new child.KeyboardEvent(type, { key: event.key, code: event.code, bubbles: true, cancelable: true }));
             },
             clear: clearMovement,
-            stop() {
-              child.removeEventListener("keydown", sceneShortcut, true);
-              child.removeEventListener("pointerdown", dismissWorldMenu, true);
-              child.removeEventListener("pointerdown", focusDesktopStage, true);
-              child.removeEventListener("keydown", trackKey, true);
-              child.removeEventListener("keyup", trackKey, true);
-              child.removeEventListener("blur", clearMovement);
-              clearMovement(); touch.stop(); peers?.stop();
-            },
+            stop,
           };
           followSteering = createCampusFollowSteering(scene.value.world, engine.canStand);
           initializePose({ ...scene.value.spawn, dir: "up", zoom: engine.getZoom() });
@@ -1437,8 +1384,8 @@ const player = (nativeLaunch) => ({
           const current = engine.readAudio();
           if (current && Object.keys(current).some((key) => current[key] !== audio.value?.[key])) audio.value = current;
         }
-      }, 130);
-      return () => clearInterval(poll);
+        return "ready";
+      }, fail);
     }
 
     async function load() {
@@ -1457,12 +1404,18 @@ const player = (nativeLaunch) => ({
           routeOwner = poseOwner = principal;
         }
         // Keep protected admissions off the older public cache key and its worker.
-        const sceneURL = "/pixel/scene/" + slug + (nativeHandoff ? "?compassEntry=1" : "");
-        const response = draftCampus ? await fetch("/pixel-workbench/api/" + draftCampus + "?preview=1", {
-          headers: { Authorization: "Bearer " + (sessionStorage.getItem("compass-pixel-workbench") || "") },
-        }) : await fetch(sceneURL, nativeHandoff ? { credentials: "omit", cache: "no-store" } : undefined);
-        if (!response.ok) throw new Error(draftCampus ? "请从工作台打开这个校区的草稿" : "没有找到这所校园");
-        const payload = await response.json();
+        const sceneURL = "/pixel/scene/" + slug;
+        let payload, headers;
+        if (nativeHandoff) {
+          ({ payload, headers } = await readNativePixelScene(sceneURL + "?compassEntry=1", nativeView.signal));
+        } else {
+          const response = draftCampus ? await fetch("/pixel-workbench/api/" + draftCampus + "?preview=1", {
+            headers: { Authorization: "Bearer " + (sessionStorage.getItem("compass-pixel-workbench") || "") },
+          }) : await fetch(sceneURL);
+          if (!response.ok) throw new Error(draftCampus ? "请从工作台打开这个校区的草稿" : "没有找到这所校园");
+          payload = await response.json();
+          headers = response.headers;
+        }
         if (draftCampus) {
           if (payload.draft.slug !== slug) throw new Error("草稿校区不匹配");
           payload.scene = { ...payload.draft, draftAssets: true, capabilities: Object.fromEntries(
@@ -1472,7 +1425,7 @@ const player = (nativeLaunch) => ({
         if (nativeHandoff && (payload.scene?.id !== nativeLaunch.campus || payload.scene?.slug !== slug)) {
           throw new Error("校区资料与这次入园不匹配");
         }
-        const offlineScene = response.headers.get("X-Campus-Offline") === "1";
+        const offlineScene = headers.get("X-Campus-Offline") === "1";
         if (nativeHandoff && offlineScene) throw new Error("请联网后重新进入校园");
         scene.value = payload.scene;
         compassPlaces.value = draftCampus ? {} : payload.placeFacts?.places || {};
@@ -1503,8 +1456,25 @@ const player = (nativeLaunch) => ({
       } finally { loading = false; }
     }
 
+    async function recoverInNativeCampus() {
+      if (!canRecoverNatively || nativeRecovering.value || nativeReturning.value || nativeLeaving) return;
+      nativeRecovering.value = true;
+      nativeRecoveryError.value = "";
+      const { signal } = nativeView;
+      const outcome = await openNativeCampusRecovery(nativeLaunch, signal);
+      if (!lifespan || signal.aborted) return;
+      nativeRecovering.value = false;
+      if (outcome !== "opened") nativeRecoveryError.value = "暂时无法打开原生漫游，可返回小程序后重新进入。";
+    }
+
+    function nativeRecoveryAction() {
+      if (!canRecoverNatively) return;
+      return button(nativeRecovering.value ? "正在打开小程序" : "使用原生漫游", recoverInNativeCampus,
+        { variant: "outline", size: "small", disabled: nativeRecovering.value || nativeReturning.value });
+    }
+
     async function returnFromProtectedCampus() {
-      if (nativeReturning.value) return;
+      if (nativeReturning.value || nativeRecovering.value) return;
       nativeReturning.value = nativeLeaving = true;
       nativeHandoff.close();
       const { signal } = nativeView;
@@ -2548,7 +2518,9 @@ const player = (nativeLaunch) => ({
           pending ? h(Loading, { loading: true, text: message }) :
             h(Alert, { theme: "warning", message: navigator.onLine || nativeReturnOnly.value ? alert.value : "联网后可重新打开校园。" }),
           !pending && !nativeReturnOnly.value && button("重试", load, { variant: "outline" }),
-          nativeHandoff && button("返回小程序", returnFromProtectedCampus, { variant: "text", disabled: returning }),
+          !pending && nativeRecoveryAction(),
+          !pending && nativeRecoveryError.value && h("p", { role: "status" }, nativeRecoveryError.value),
+          nativeHandoff && button("返回小程序", returnFromProtectedCampus, { variant: "text", disabled: returning || nativeRecovering.value }),
         ]);
       }
       const canWalk = current.tier === "playable" && current.capabilities.walk === "public";
@@ -2563,8 +2535,12 @@ const player = (nativeLaunch) => ({
       const failedEngine = waitingForEngine && engineBoot.value === "error";
       const recovery = () => [
         h("p", "校园画面暂未加载，地点和全图仍可查看。"),
-        button("重试画面", retryB401, { theme: "primary", size: "small" }),
-        !panel && button("看校园全图", () => show("atlas"), { variant: "outline", size: "small" }),
+        h("div", { class: "scene-recovery-actions" }, [
+          button("重试画面", retryB401, { theme: "primary", size: "small" }),
+          !panel && button("看校园全图", () => show("atlas"), { variant: "outline", size: "small" }),
+          nativeRecoveryAction(),
+        ]),
+        nativeRecoveryError.value && h("p", { role: "status" }, nativeRecoveryError.value),
       ];
       const anchored = Boolean(panel && worldFlow.value);
       const panelContent = panel && renderPanel(panel, panelTitle, canPhoto, failedEngine && recovery, anchored);
