@@ -101,7 +101,7 @@ node scripts/pixel-campus.mjs export .build/pixel-sample .build/pixel-release-v1
 
 实际宿主需部署制品的 `web/` 和对应的 `pixel-nginx.inc`，并在 WebView 域名验证后配置小程序候选。生产版本配置、首次部署和回滚使用独立证据。
 
-发布宿主用同一镜像保存静态文件、Nginx 配置和版本回执。打包命令逐一校验公开文件、Nginx 配置和已复核的制品清单指纹，并在私有工作台历史中复核各校区的对应版本及当前许可。镜像以非 root 用户监听 8080，配合只读文件系统与 `/tmp` 临时挂载运行。
+发布宿主用同一镜像保存静态文件、Nginx 配置和版本回执。打包命令逐一校验公开文件、Nginx 配置和已复核的制品清单指纹，并在私有工作台历史中复核各校区的对应版本及当前许可。镜像以非 root 用户监听 8080，配合只读文件系统与 `/tmp` 临时挂载运行。使用 Compass 地点资料导出时，导出与宿主打包使用同一份 `PIXEL_COMPASS_PLACE_FACTS` 文件，打包会从获准的历史和该文件重新生成公开地点关联并核对完整场景。
 
 ```powershell
 node scripts/pack-pixel-host.mjs .build/pixel-release-v1 .build/pixel-host-v1 shenzhong <已复核的清单SHA256> .build/pixel-sample

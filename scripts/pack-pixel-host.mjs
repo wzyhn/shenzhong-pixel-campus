@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { verifyShenzhongAsset } from "../web/pixel-b401.mjs";
 import { compassPixelCampusID } from "../web/pixel-compass-ingress.mjs";
+import { projectCompassPlaceFacts, readCompassPlaceFacts } from "../web/pixel-compass-places.mjs";
 import { compassNativeIngressHost, pixelCompassNativeIngress } from "./pixel-compass-native-ingress.mjs";
 import { createSceneStore } from "../web/pixel-store.mjs";
 
@@ -60,14 +61,17 @@ const include = await checkedFile("pixel-nginx.inc", manifest.nginx);
 const approvedFiles = new Map();
 for (const [name, hash] of files) approvedFiles.set(name, await checkedFile("web/" + name, hash));
 const data = path.resolve(workbenchData);
+const factsFile = process.env.PIXEL_COMPASS_PLACE_FACTS;
+const placeFacts = factsFile ? readCompassPlaceFacts(JSON.parse(await readFile(path.resolve(factsFile), "utf8"))) : null;
 const store = createSceneStore(path.join(data, "scenes"), { sourceReviews: path.join(data, "source-reviews.json") });
 const approvedCampuses = new Set();
 const approvedAssets = new Set();
 for (const [name, version] of Object.entries(manifest.campuses)) {
   const publication = JSON.parse(approvedFiles.get("pixel/scene/" + name));
   if (publication.version !== version || publication.scene?.slug !== name) throw new Error("场景与公开制品清单不符：" + name);
-  const checked = await store.public(publication.scene.id, { forExport: true, version });
-  if (!isDeepStrictEqual(checked.scene, publication.scene)) throw new Error("场景与当前获准的公开版本不符：" + name);
+  const reviewed = await store.public(publication.scene.id, { forExport: true, version });
+  const checked = projectCompassPlaceFacts(reviewed, placeFacts);
+  if (!isDeepStrictEqual(checked, publication)) throw new Error("场景与当前获准的公开版本或地点资料不符：" + name);
   if (nativeIngress && (checked.scene.id !== compassPixelCampusID ||
       checked.scene.capabilities.chat === "public" || checked.scene.capabilities.presence === "public")) {
     throw new Error("正式像素入口需要深中公开场景，且场景未开放公屏和同游");
