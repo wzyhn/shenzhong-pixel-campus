@@ -89,7 +89,9 @@ test("a timeout can recover an approval with the same browser proof without open
   await assert.rejects(connection, /还未收到入园确认/);
   assert.deepEqual(requests, ["challenges"]);
   didApprove = true;
+  assert.equal(handoff.grant, undefined);
   assert.equal(await handoff.connect(), principal);
+  assert.deepEqual(handoff.grant, { principal, challenge });
   assert.deepEqual(requests, ["challenges", "status", "exchange", "verify"]);
   assert.equal(navigation, 1);
   handoff.close();

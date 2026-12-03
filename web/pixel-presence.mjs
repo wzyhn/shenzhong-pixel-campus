@@ -1,4 +1,5 @@
 import { campusEmotes, campusEmotesByID } from "./pixel-social-model.mjs";
+import { samePixelSocialGrant } from "./pixel-account.mjs";
 
 const sceneID = "hebei-shenzhou-campus";
 const directions = new Set(["up", "down", "left", "right"]);
@@ -40,8 +41,8 @@ function roomSnapshot(data, pointAllowed, requestedAt) {
 const notJoined = Object.freeze({ peers: [], events: [], notices: [], follow: null, presenceNickname: "", presenceCount: 0,
   positionPublic: false, joinedPresence: false });
 
-export function openLivePresence({ path, getPosition, pointAllowed, update }) {
-  let principal = "", leaseID = "", visible = false, generation = 0;
+export function openLivePresence({ path, getPosition, pointAllowed, update, onExpired = () => {} }) {
+  let grant, leaseID = "", visible = false, generation = 0;
   let visit;
   let projection = 0;
   let closingVisibility = false;
@@ -58,11 +59,11 @@ export function openLivePresence({ path, getPosition, pointAllowed, update }) {
     update(state);
   }
 
-  async function send(action, id, request, keepalive = false) {
+  async function send(action, scope, request, keepalive = false) {
     const response = await fetch(path + "/presence/" + action, {
       method: "POST", credentials: "same-origin", cache: "no-store", keepalive,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_principal_id: id, request }),
+      body: JSON.stringify({ expected_principal_id: scope.principal, expected_challenge_id: scope.challenge, request }),
       signal: AbortSignal.timeout(4800),
     });
     const body = await response.json().catch(() => null);
@@ -88,10 +89,10 @@ export function openLivePresence({ path, getPosition, pointAllowed, update }) {
     }
   }
 
-  function release(id, lease) {
-    if (!id || !lease) return Promise.resolve();
+  function release(scope, lease) {
+    if (!scope || !lease) return Promise.resolve();
     const previous = releasing;
-    const task = Promise.resolve(previous).then(() => send("leave", id, { lease_id: lease }, true)).catch(() => {});
+    const task = Promise.resolve(previous).then(() => send("leave", scope, { lease_id: lease }, true)).catch(() => {});
     releasing = task;
     void task.then(() => { if (releasing === task) releasing = undefined; });
     return task;
@@ -100,15 +101,16 @@ export function openLivePresence({ path, getPosition, pointAllowed, update }) {
   function leave() {
     ++generation;
     clearTimeout(next);
-    const id = principal, lease = leaseID;
-    principal = leaseID = "";
+    const scope = grant, lease = leaseID;
+    grant = undefined;
+    leaseID = "";
     if (lease) visit = undefined;
     visible = false;
     closingVisibility = false;
     followSequence = 0;
     stoppedFollowID = "";
     if (current !== notJoined) publish(notJoined);
-    return release(id, lease);
+    return release(scope, lease);
   }
 
   function schedule(interval = 1000) {
@@ -131,10 +133,10 @@ export function openLivePresence({ path, getPosition, pointAllowed, update }) {
     if (revision !== generation) throw new Error("同游操作已结束");
     if (action !== "join" && !leaseID) throw new Error("请先加入同游");
     if (action === "heartbeat" && closingVisibility) return current;
-    const id = principal, previousLease = leaseID;
+    const scope = grant, previousLease = leaseID;
     let payload;
     if (action === "join") {
-      visit = visit?.principal === id ? visit : { principal: id, id: crypto.randomUUID() };
+      if (!samePixelSocialGrant(visit?.grant, scope)) visit = { grant: scope, id: crypto.randomUUID() };
       payload = { consent: true, scene: sceneID, visit_id: visit.id, hidden: true,
         ...(detail.publicRoster === true && { public_roster: true }) };
     } else {
@@ -163,14 +165,14 @@ export function openLivePresence({ path, getPosition, pointAllowed, update }) {
     let requestedAt;
     const submit = () => {
       requestedAt = performance.now();
-      return send(action, id, payload);
+      return send(action, scope, payload);
     };
     const request = action === "follow" ? submitFollow(submit, revision, detail.verb) : submit();
     inFlight = request;
     try {
       const data = await request;
       if (revision !== generation) {
-        if (action === "join") void release(id, data.lease_id);
+        if (action === "join") void release(scope, data.lease_id);
         throw new Error("同游操作已结束");
       }
       if (typeof data.lease_id !== "string" || !data.lease_id || (previousLease && data.lease_id !== previousLease)) {
@@ -190,7 +192,10 @@ export function openLivePresence({ path, getPosition, pointAllowed, update }) {
     } catch (error) {
       if (revision === generation) {
         if (!hiding && (error.status === 429 || ["invite", "follow"].includes(action) && error.status === 409)) schedule();
-        else void leave();
+        else {
+          void leave();
+          if (error.status === 401) onExpired(scope);
+        }
       }
       throw error;
     } finally {
@@ -216,18 +221,19 @@ export function openLivePresence({ path, getPosition, pointAllowed, update }) {
       }
     },
     get state() { return current; },
-    async action(action, detail, id) {
-      if (!id) throw new Error("请先登录校里校外");
+    async action(action, detail, scope) {
       if (action === "leave") return leave();
+      if (!scope?.principal || !scope?.challenge) throw new Error("请先登录校里校外");
       if (action === "join") {
-        if (principal === id && leaseID) return current;
-        if (principal !== id) {
+        const sameGrant = samePixelSocialGrant(grant, scope);
+        if (sameGrant && leaseID) return current;
+        if (!sameGrant) {
           void leave();
-          principal = id;
+          grant = { principal: scope.principal, challenge: scope.challenge };
         }
         return operate("join", detail);
       }
-      if (id !== principal || !leaseID) throw new Error("请先加入同游");
+      if (!samePixelSocialGrant(grant, scope) || !leaseID) throw new Error("请先加入同游");
       if (action === "visibility") return operate(action, detail);
       if (action === "invite") return operate(action, detail);
       if (action === "follow") return changeFollow(detail);

@@ -206,7 +206,14 @@ const player = (nativeLaunch) => ({
     const followPending = ref(0);
     const followPathBlocked = ref(false);
     let followNoticeTimer, followSteering, followFrame = 0, drivenPair = "", autoMotion = false;
-    let channel;
+    let channel, roomOperation;
+    const verifiedRoomGrant = () => nativeHandoff?.grant || browserAccount.value;
+
+    function retireRoomOperation() {
+      if (!roomOperation) return;
+      roomOperation = undefined;
+      socialBusy.value = false;
+    }
     let postAttempt;
     let chatDraftOwner;
     let joinTimer, reactionTimer;
@@ -502,7 +509,15 @@ const player = (nativeLaunch) => ({
         alert.value = "小程序账号已退出或切换，请返回后重新进入校园。";
         const expired = channel;
         channel = undefined;
+        retireRoomOperation();
         expired?.stop();
+      } else if (state === "session-expired" && browserAccount.value) {
+        const expired = browserAccount.value;
+        queueMicrotask(() => {
+          if (roomState.value === "session-expired" && sameBrowserGrant(expired, browserAccount.value)) {
+            endBrowserAccount("此页面的登录已更新，请重新登录。");
+          }
+        });
       }
     }
 
@@ -513,6 +528,7 @@ const player = (nativeLaunch) => ({
     }
 
     function startRoom() {
+      retireRoomOperation();
       channel?.stop();
       channel = undefined;
       const current = scene.value;
@@ -528,6 +544,7 @@ const player = (nativeLaunch) => ({
       channel = openCampusRoom(current, {
         allowPreview,
         requiredPrincipal: nativePrincipal,
+        getVerifiedGrant: verifiedRoomGrant,
         getPosition: () => engine?.point?.(),
         pointAllowed: (point) => engine?.canStand?.(point) ?? isWalkable(current, point),
         update: updateRoom,
@@ -537,15 +554,21 @@ const player = (nativeLaunch) => ({
     async function roomOp(action, data, done, scopedFeedback = true) {
       if (!channel || socialBusy.value) return;
       socialBusy.value = true;
+      const operation = roomOperation = { channel, grant: verifiedRoomGrant() };
+      const stillCurrent = () => roomOperation === operation && channel === operation.channel &&
+        sameBrowserGrant(operation.grant, verifiedRoomGrant());
       roomNotice.value = "";
       actionMessage.value = "";
       try {
-        const result = await channel.action(action, data);
-        done?.(result);
+        const result = await operation.channel.action(action, data);
+        if (stillCurrent()) done?.(result);
       } catch (error) {
+        if (!stillCurrent()) return;
         if (scopedFeedback) roomNotice.value = error.message;
         else actionMessage.value = error.message;
-      } finally { socialBusy.value = false; }
+      } finally {
+        if (roomOperation === operation) retireRoomOperation();
+      }
     }
 
     function changeChat(value) {
@@ -597,14 +620,22 @@ const player = (nativeLaunch) => ({
     function availableBrowserMode() {
       if (mini || nativeHandoff || draftCampus || usingOfflineCampus.value || !browserOnline.value) return "";
       const published = browserAccountModes.value;
-      const enabled = published.length ? published.includes(browserDeviceMode) : hasPixelAccountHandoff(room.value?.loginPath);
+      const enabled = published.length ? published.includes(browserDeviceMode) :
+        isLocal && hasPixelAccountHandoff(room.value?.loginPath);
       return enabled ? browserDeviceMode : "";
     }
 
     function setBrowserAccount(account) {
-      if (sameBrowserGrant(account, browserAccount.value)) return;
+      const previous = browserAccount.value;
+      if (sameBrowserGrant(account, previous)) return;
+      retireRoomOperation();
+      if (previous && previous.principal === account?.principal) {
+        chatDraft.value = "";
+        postAttempt = undefined;
+      }
       browserAccount.value = account;
       syncLocalAccount(account?.principal || null, account?.principal, true);
+      channel?.resetGrant();
     }
 
     function stopBrowserCheck() {
@@ -783,6 +814,8 @@ const player = (nativeLaunch) => ({
       roomNotice.value = "";
       browserAccountNotice.value = "";
       try {
+        // Stop position writes and attempt to leave before revoking the Cookie.
+        if (channel) await Promise.race([channel.leave(), new Promise((resolve) => setTimeout(resolve, 350))]);
         await logoutPixelAccount({ campus: scene.value.id, ...logoutAttempt });
         if (!lifespan) return;
         channel?.endSession(principal);
@@ -1985,6 +2018,7 @@ const player = (nativeLaunch) => ({
       mapReturnPending.value = true;
       const success = () => { attempt.accepted = true; };
       const fail = () => { if (!attempt.accepted) failed(true); };
+      void channel?.leave();
       try {
         if (openedFromHome) {
           api.postMessage({ data: { type: "compass-pixel-map", campusId, place: binding?.poiId || "", ...(tab && { tab }) } });

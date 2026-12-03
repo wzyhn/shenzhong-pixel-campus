@@ -46,6 +46,16 @@ export function pixelAccountPrincipal(viewer) {
   return validPrincipal(principal) ? principal : "";
 }
 
+export function pixelSocialViewerGrant(viewer) {
+  const principal = pixelAccountPrincipal(viewer);
+  return principal && browserChallenge.test(viewer?.challenge_id || "") ? { principal, challenge: viewer.challenge_id } : null;
+}
+
+export function samePixelSocialGrant(first, second) {
+  return Boolean(first?.principal && first?.challenge &&
+    first.principal === second?.principal && first.challenge === second?.challenge);
+}
+
 async function postPixelAccount(fetchImpl, action, body, signal) {
   if (signal?.aborted) throw new Error("这次登录已关闭");
   const operation = new AbortController();

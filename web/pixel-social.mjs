@@ -3,10 +3,11 @@ import Input from "tdesign-vue-next/es/input/input.mjs";
 import Select from "tdesign-vue-next/es/select/select.mjs";
 import { button } from "./pixel-view.mjs";
 import { MAX_CAMPUS_CHAT_TEXT, campusChannelAccess, campusEmotes, campusPhrases, messageText, reportReasons, validMessage, validPosition } from "./pixel-social-model.mjs";
-import { pixelAccountPrincipal } from "./pixel-account.mjs";
+import { pixelAccountPrincipal, pixelSocialViewerGrant, samePixelSocialGrant } from "./pixel-account.mjs";
 import { openLivePresence } from "./pixel-presence.mjs";
 
-export function openCampusRoom(scene, { getPosition, update, allowPreview, requiredPrincipal, pointAllowed = () => true }) {
+export function openCampusRoom(scene, { getPosition, update, allowPreview, requiredPrincipal,
+  getVerifiedGrant = () => null, pointAllowed = () => true }) {
   const path = "/pixel/social/" + encodeURIComponent(scene.id);
   const capabilities = scene.capabilities || {};
   const presenceOnly = capabilities.chat !== "public" && capabilities.presence === "public";
@@ -23,7 +24,9 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
   let rosterRequest, publicRoster;
   let rosterReadAfter = 0;
   let lastStatus = "connecting";
-  const livePresence = openLivePresence({ path, getPosition, pointAllowed, update() {
+  const livePresence = openLivePresence({ path, getPosition, pointAllowed, onExpired(scope) {
+    if (samePixelSocialGrant(scope, getVerifiedGrant())) endSession();
+  }, update() {
     if (latest.mode === "live") apply(latest, lastStatus);
   } });
 
@@ -47,7 +50,7 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
       follow: null, presenceNickname: "" };
   }
 
-  async function request(body) {
+  async function request(body, grant) {
     const timeout = activeRequest = new AbortController();
     const cancel = () => timeout.abort();
     controller.signal.addEventListener("abort", cancel, { once: true });
@@ -56,7 +59,7 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
     try {
       const target = !body && presenceOnly && latest.mode !== "preview" ? path + "/presence/access" : path;
       let result = await fetch(target, {
-        credentials: "same-origin", cache: "no-store", signal: timeout.signal,
+        credentials: grant || allowPreview ? "same-origin" : "omit", cache: "no-store", signal: timeout.signal,
         ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
       });
       if (target !== path && result.status === 404 && allowPreview) {
@@ -80,10 +83,10 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
 
   function apply(data, status) {
     if (controller.signal.aborted) return;
-    const previousViewer = pixelAccountPrincipal(latest.viewer);
+    const priorGrant = pixelSocialViewerGrant(latest.viewer);
     latest = data;
     lastStatus = status;
-    if (previousViewer && previousViewer !== pixelAccountPrincipal(data.viewer)) void livePresence.leave();
+    if (priorGrant && !samePixelSocialGrant(priorGrant, pixelSocialViewerGrant(data.viewer))) void livePresence.leave();
     if (data.mode === "live" && data.presence && status === "connected") latest = { ...data, ...livePresence.state };
     update({ ...latest, publicRoster: status === "connected" ? publicRoster : null }, status);
   }
@@ -131,35 +134,49 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
 
   function endSession() {
     tab = undefined;
+    void livePresence.leave();
     apply({ ...empty, mode: latest.mode, chat: latest.chat, loginPath: latest.loginPath }, "session-expired");
   }
 
   function execute(body, expectedViewer, isCurrent = () => true) {
     const revision = networkRevision;
     const liveMutation = body && latest.mode === "live";
-    const principal = liveMutation ? pixelAccountPrincipal(latest.viewer) : "";
+    // A room response can describe the current Cookie, but cannot rebind this page to it.
+    const grant = getVerifiedGrant();
+    const changed = () => !samePixelSocialGrant(grant, getVerifiedGrant());
     const task = queue.catch(() => {}).then(async () => {
       if (!isCurrent()) throw new Error("本次登录已结束");
       if (controller.signal.aborted || navigator.onLine === false || revision !== networkRevision) throw new Error("网络已断开");
-      if (liveMutation && (!principal || pixelAccountPrincipal(latest.viewer) !== principal)) throw new Error("当前网页账号已切换");
+      if (body && !liveMutation && latest.mode !== "preview") throw new Error("校园频道暂不可用");
+      if (liveMutation && (changed() || !samePixelSocialGrant(grant, pixelSocialViewerGrant(latest.viewer)))) {
+        throw new Error("当前网页登录已切换");
+      }
       const heartbeat = body?.action === "heartbeat";
       if (heartbeat && body.tab !== tab) return latest;
-      const result = await request(liveMutation ? { ...body, expected_principal_id: principal } : body).catch((error) => {
-        if (isCurrent() && error.sessionExpired && (requiredPrincipal || latest.viewer || latest.mode === "live")) endSession();
+      const payload = liveMutation ? { ...body, expected_principal_id: grant.principal, expected_challenge_id: grant.challenge } : body;
+      const result = await request(payload, grant).catch((error) => {
+        if (isCurrent() && revision === networkRevision && error.sessionExpired && grant && !changed()) endSession();
         throw error;
       });
       if (!isCurrent()) throw new Error("本次登录已结束");
       if (controller.signal.aborted || revision !== networkRevision) throw new Error("网络已断开，请重试");
       if (heartbeat && body.tab !== tab) return latest;
-      const data = result ?? empty;
-      const receivedPrincipal = pixelAccountPrincipal(data.viewer);
-      // Missing or disabled social routes carry no assertion about the account.
-      if (requiredPrincipal && result !== null && (data.mode !== "live" || receivedPrincipal !== requiredPrincipal)) {
+      if (liveMutation && changed()) throw new Error("当前网页登录已切换");
+      let data = result ?? empty;
+      const currentGrant = getVerifiedGrant();
+      const receivedGrant = pixelSocialViewerGrant(data.viewer);
+      // A disabled room carries no assertion about the login. A live room may
+      // only expose private data after the account verifier confirmed this grant.
+      if (result !== null && currentGrant && (data.mode !== "live" || !samePixelSocialGrant(currentGrant, receivedGrant))) {
+        if (changed()) throw new Error("当前网页登录已切换");
         endSession();
         throw Object.assign(new Error("网页会话已切换"), { sessionExpired: true });
       }
-      if ((expectedViewer || principal) && receivedPrincipal !== (expectedViewer || principal)) {
-        throw Object.assign(new Error("当前账号与本次操作不一致"), { accountSessionMismatch: Boolean(expectedViewer) });
+      if (data.mode === "live" && !currentGrant && data.viewer) {
+        data = { ...empty, mode: data.mode, chat: data.chat, loginPath: data.loginPath };
+      }
+      if (expectedViewer && pixelAccountPrincipal(data.viewer) !== expectedViewer) {
+        throw Object.assign(new Error("当前账号与本次操作不一致"), { accountSessionMismatch: true });
       }
       if (body && data.mode === "closed") throw new Error("校园频道操作结果未确认");
       if (liveMutation && body.action === "block") livePresence.clearPeers();
@@ -200,9 +217,9 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
   function leave() {
     const released = livePresence.leave();
     if (!tab) return released;
-    const principal = latest.mode === "live" ? pixelAccountPrincipal(latest.viewer) : "";
-    const body = JSON.stringify({ action: "leave", tab, ...(principal && { expected_principal_id: principal }) });
+    const body = JSON.stringify({ action: "leave", tab });
     tab = undefined;
+    if (latest.mode !== "preview") return released;
     void fetch(path, { method: "POST", credentials: "same-origin", keepalive: true,
       headers: { "Content-Type": "application/json" }, body }).catch(() => {});
     return released;
@@ -237,7 +254,10 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
       if (action === "follow" && latest.mode !== "live") throw new Error("当前同游暂未开放结伴");
       if (latest.mode === "live" && ["join", "visibility", "react", "leave", "invite", "follow"].includes(action)) {
         if (!latest.presence && action !== "leave") throw new Error("这个校区的同游未开放");
-        return livePresence.action(action, data, pixelAccountPrincipal(latest.viewer));
+        if (action === "leave") return livePresence.leave();
+        const grant = getVerifiedGrant();
+        if (!samePixelSocialGrant(grant, pixelSocialViewerGrant(latest.viewer))) throw new Error("当前网页登录已切换");
+        return livePresence.action(action, data, grant);
       }
       const result = await execute({ action, ...data });
       if (action === "signin" || action === "visibility") {
@@ -248,6 +268,13 @@ export function openCampusRoom(scene, { getPosition, update, allowPreview, requi
     },
     refresh: visibility,
     reload: (viewer, isCurrent) => execute(null, viewer, isCurrent),
+    resetGrant() {
+      ++networkRevision;
+      activeRequest?.abort();
+      void livePresence.leave();
+      apply({ ...empty, mode: latest.mode, chat: latest.chat, loginPath: latest.loginPath }, "connecting");
+      visibility();
+    },
     leave,
     endSession(expected) {
       if (pixelAccountPrincipal(latest.viewer) !== expected) return;

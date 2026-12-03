@@ -41,7 +41,7 @@ export function consumeNativePixelLaunch(browserLocation, browserHistory) {
 
 export function createNativePixelHandoff({ launch, origin, openConfirmation, hidden, fetchImpl, now = Date.now, timeout = 30000 }) {
   const lifetime = new AbortController();
-  let attempt, running, wake, completed = false;
+  let attempt, running, wake, grant, completed = false;
 
   function wait(delay) {
     return new Promise((resolve) => {
@@ -84,6 +84,7 @@ export function createNativePixelHandoff({ launch, origin, openConfirmation, hid
       const principal = await client.exchange();
       checkOpen();
       completed = true;
+      grant = { principal, challenge: state.id };
       clearAttempt();
       return principal;
     } catch (error) {
@@ -131,6 +132,7 @@ export function createNativePixelHandoff({ launch, origin, openConfirmation, hid
   }
 
   return {
+    get grant() { return grant; },
     connect() {
       return running ||= connect().finally(() => { if (!completed) running = undefined; });
     },
@@ -140,6 +142,7 @@ export function createNativePixelHandoff({ launch, origin, openConfirmation, hid
       attempt?.close(!completed);
       attempt = undefined;
       running = undefined;
+      grant = undefined;
       wake?.();
     },
   };
