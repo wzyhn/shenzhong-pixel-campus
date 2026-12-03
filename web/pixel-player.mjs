@@ -17,7 +17,7 @@ import { assetURL, atlas, button, miniCampusMap } from "./pixel-view.mjs";
 import { activateGrid } from "./pixel-motion.mjs";
 import { connectAtlasControls, connectPixelTouch } from "./pixel-input.mjs";
 import { channelHud, channelPanel, emojiPanel, followControls, openCampusRoom, rosterPanel, signinPanel } from "./pixel-social.mjs";
-import { MAX_CAMPUS_CHAT_TEXT, campusEmotes, messageText, validMessage } from "./pixel-social-model.mjs";
+import { MAX_CAMPUS_CHAT_TEXT, campusEmotes, campusEmotesByID, messageText, validMessage } from "./pixel-social-model.mjs";
 import { connectB401PeerLayer, createCampusFollowSteering, findCampusPath } from "./pixel-peer-layer.mjs";
 import { addCampusCodeToAlbumPhoto, captureBlob, makeCampusPhoto, makePoster, readAlbum, removePhoto, storePhoto } from "./pixel-photo.mjs";
 import { campusChatKeyboardOffset, createCampusChatViewportScheduler } from "./campus-chat.mjs";
@@ -184,8 +184,10 @@ const player = (nativeLaunch) => ({
     const selected = ref("");
     const person = shallowRef(null);
     const neighbor = shallowRef(null);
-    const interactingPlace = ref("");
-    const interactingPeer = ref("");
+    const worldMenu = ref("");
+    const worldActionNotice = ref("");
+    const worldPlaceDetails = ref(false);
+    let worldActionTimer;
     const search = ref("");
     const category = ref("");
     const zoom = ref(1);
@@ -207,7 +209,7 @@ const player = (nativeLaunch) => ({
     const routeMessage = ref("");
     const landmarkGuide = shallowRef(null);
     const confirmPlace = ref("");
-    let guideController, placeBackToAtlas = false, atlasFocus, atlasListReturn;
+    let guideController, placeBackToAtlas = false, atlasListReturn;
     const atlasOffset = { x: 0, y: 0 };
     const activeStops = computed(() => strollStops(scene.value, scene.value?.routes.find(({ id }) => id === routeState.id)));
     const checkInStops = computed(() => strollCheckInStops(scene.value));
@@ -393,7 +395,7 @@ const player = (nativeLaunch) => ({
     function checkIn(stop) {
       if (roomState.value === "connecting" || !checkInStops.value.includes(stop) ||
           !engine || !canCheckInAtStop(stop, engine.point(), engine.canStand)) {
-        actionMessage.value = "到达地点后可以签到";
+        announceWorldAction("到达地点后可以签到");
         return;
       }
       const today = campusCheckInDate();
@@ -402,8 +404,8 @@ const player = (nativeLaunch) => ({
         if (localStorage.getItem(key) !== today) localStorage.setItem(key, today);
         restoreCheckIns();
         recordStop(stop.id);
-        actionMessage.value = "本机已签到";
-      } catch { actionMessage.value = "本机暂时无法保存签到"; }
+        announceWorldAction("本机已签到");
+      } catch { announceWorldAction("本机暂时无法保存签到"); }
     }
 
     function persistRoute() {
@@ -860,36 +862,39 @@ const player = (nativeLaunch) => ({
       if (!engineReady.value || !point || !engine?.canStand) return null;
       const campus = scene.value;
       const place = point === person.value ? neighbor.value : nearbyPlace(campus, point, neighbor.value?.id, engine.canStand);
-      let closest = place ? { place, name: place.name } : null;
+      let closest = place ? { key: "place:" + place.id, place, name: place.name } : null;
       let distance = place ? Math.hypot(place.landing.x - point.x, place.landing.y - point.y) : Infinity;
       const snapshot = room.value;
       if (roomState.value !== "connected" || !snapshot?.viewer || snapshot.follow) return closest;
       const reach = 3 * campus.world.tileSize;
       for (const peer of snapshot.peers) {
-        if (!peer.point || peer.id === snapshot.viewer.id) continue;
+        if (!peer.point || peer.id === snapshot.viewer.id || (!nearbyFollowPeer(peer, point) && !canGreetPeer(snapshot))) continue;
         const gap = Math.hypot(peer.point.x - point.x, peer.point.y - point.y);
         if (gap > reach || gap >= distance || !canWalkSegment(point, peer.point, engine.canStand)) continue;
-        closest = { peer, name: peer.nickname };
+        closest = { key: "peer:" + peer.id, peer, name: peer.nickname };
         distance = gap;
       }
       return closest;
     }
 
     const interactionTarget = computed(() => findInteraction(person.value));
-    watch(() => interactionTarget.value?.peer?.id, (nearby) => {
-      if (interactingPeer.value !== nearby) interactingPeer.value = "";
+    watch(() => interactionTarget.value?.key, (nearby) => {
+      if (worldMenu.value !== nearby) worldMenu.value = "";
     });
 
-    function interact(expected) {
-      if (!engine || drawer.value || document.hidden) return;
-      const target = findInteraction(engine.point());
-      if (expected?.place && target?.place?.id === expected.place.id) openPlace(target.place.id, { interact: true });
-      else if (expected?.peer && target?.peer?.id === expected.peer.id)
-        interactingPeer.value = interactingPeer.value === target.peer.id ? "" : target.peer.id;
+    function interact(expected, event) {
+      if (drawer.value || document.hidden || findInteraction(engine?.point())?.key !== expected.key) return;
+      worldMenu.value = worldMenu.value === expected.key ? "" : expected.key;
+      if (worldMenu.value && event?.detail === 0) requestAnimationFrame(() => {
+        if (worldMenu.value === expected.key) worldInteractions.value?.querySelector(".pixel-world-menu button:not(:disabled)")?.focus();
+      });
     }
 
-    function nearbyFollowPeer(peer) {
-      const point = person.value;
+    function canGreetPeer(snapshot) {
+      return snapshot.mode === "live" ? snapshot.positionPublic : snapshot.canWrite;
+    }
+
+    function nearbyFollowPeer(peer, point = person.value) {
       return engineReady.value && scene.value?.engine === "b401" && roomState.value === "connected" &&
         room.value?.mode === "live" && room.value.positionPublic && point && peer?.point &&
         Math.hypot(peer.point.x - point.x, peer.point.y - point.y) <= 3 * scene.value.world.tileSize;
@@ -995,7 +1000,7 @@ const player = (nativeLaunch) => ({
       return h("div", {
         key: kind + id, class: ["pixel-world-anchor", "pixel-world-" + kind], hidden: true,
         role: "group", "aria-label": name, "data-world-x": point.x, "data-world-y": point.y,
-        "data-keep-visible": keepVisible,
+        "data-keep-visible": keepVisible, "data-pixel-secret": kind === "menu" ? "" : undefined,
       }, actions);
     }
 
@@ -1004,26 +1009,67 @@ const player = (nativeLaunch) => ({
         canCheckInAtStop(stop, person.value, engine.canStand);
     }
 
+    function announceWorldAction(message) {
+      worldActionNotice.value = message;
+      clearTimeout(worldActionTimer);
+      worldActionTimer = setTimeout(() => { worldActionNotice.value = ""; }, 3400);
+    }
+
+    function worldActionOptions(target) {
+      const { place, peer } = target;
+      if (place) {
+        const stop = checkInStops.value.find(({ id }) => id === place.id);
+        const binding = reviewedCompassPlace(scene.value, place);
+        return [
+          canSignAt(stop) && { text: "签到", icon: "check", primary: true, run: () => checkIn(stop) },
+          { text: "详情", icon: "info", run: () => openPlace(place.id, { fromWorld: true }) },
+          { text: binding ? "真实地图" : "真实校区", icon: "location", run() {
+            openPlace(place.id, { fromWorld: true });
+            realMap(place);
+          } },
+          !draftCampus && { text: "分享", icon: "share", run: () => share(place, announceWorldAction) },
+        ].filter(Boolean);
+      }
+      return [
+        nearbyFollowPeer(peer) && { text: "跟随", icon: "peers", primary: true, disabled: Boolean(followPending.value),
+          run: () => followAction("invite", peer) },
+        canGreetPeer(room.value) && { text: "挥手", icon: "smile", disabled: socialBusy.value,
+          run: async () => { await reactInCampus(campusEmotesByID.wave); if (roomNotice.value) announceWorldAction(roomNotice.value); } },
+      ].filter(Boolean);
+    }
+
+    function renderWorldMenu(target) {
+      const options = worldActionOptions(target);
+      if (!options.length) return null;
+      const anchor = target.place?.geometry.points[0] || target.peer.point;
+      const startAngle = options.length === 2 ? Math.PI / 2 : 0;
+      return worldAnchor("menu", target.key, target.name + "互动选项", anchor, [
+        h("div", { class: "pixel-ring-origin", "aria-hidden": "true" }),
+        h("div", { class: "pixel-ring-menu" }, options.map((action, index) => {
+          const angle = startAngle + 2 * Math.PI * index / options.length;
+          return button(action.text, () => {
+            if (drawer.value || document.hidden || worldMenu.value !== target.key) return;
+            const fresh = findInteraction(engine?.point());
+            if (fresh?.key !== target.key) { worldMenu.value = ""; return; }
+            const current = worldActionOptions(fresh).find(({ text }) => text === action.text);
+            if (!current || current.disabled) return;
+            worldMenu.value = "";
+            void current.run();
+          }, { key: action.text, icon: action.icon, disabled: action.disabled, class: "pixel-ring-action",
+            theme: action.primary ? "primary" : "default", variant: action.primary ? "base" : "outline",
+            style: { "--ring-x": Math.sin(angle).toFixed(4), "--ring-y": (-Math.cos(angle)).toFixed(4) } });
+        })),
+      ]);
+    }
+
     function renderWorldInteractions(panel) {
       const snapshot = room.value;
       const pair = snapshot?.follow;
       const paired = pair && snapshot.peers.find(({ id, point }) => id === pair.peerId && point);
-      const nearby = interactionTarget.value?.peer;
-      const peer = nearby?.id === interactingPeer.value ? nearby : null;
-      function usePeer(action) {
-        if (findInteraction(engine?.point())?.peer?.id !== peer.id) return;
-        interactingPeer.value = "";
-        action(peer);
-      }
-      return h("div", { ref: worldInteractions, class: "pixel-world-interactions", inert: panel ? true : undefined }, [
-        peer && worldAnchor("peer", peer.id, "与" + peer.nickname + "互动", peer.point, [
-          h("strong", { class: "pixel-interaction-caption", "data-pixel-private": "" }, peer.nickname),
-          h("div", { class: "pixel-interaction-actions" }, [
-            nearbyFollowPeer(peer) && button("跟随", () => usePeer((target) => followAction("invite", target)),
-              { theme: "primary", size: "small", disabled: Boolean(followPending.value) }),
-            button("找同学", () => usePeer(findPeer), { variant: "outline", size: "small" }),
-          ]),
-        ]),
+      const target = interactionTarget.value;
+      return h("div", { ref: worldInteractions, class: ["pixel-world-interactions", worldMenu.value && "pixel-world-interactions-open"],
+        inert: panel ? true : undefined }, [
+        !panel && target?.key === worldMenu.value && renderWorldMenu(target),
         paired && worldAnchor("peer", paired.id, "结伴状态", paired.point, followPanel(pair, paired), true),
       ]);
     }
@@ -1038,6 +1084,7 @@ const player = (nativeLaunch) => ({
     }
 
     function toggleClean() {
+      worldMenu.value = "";
       pauseFollowMotion();
       engine?.clear?.();
       if (drawer.value) close();
@@ -1053,6 +1100,13 @@ const player = (nativeLaunch) => ({
       if (event.type !== "keydown" || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
           /input|textarea|select/i.test(event.target?.tagName) || event.target?.isContentEditable) return false;
       const key = event.key.toLowerCase();
+      if (key === "escape" && worldMenu.value) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        worldMenu.value = "";
+        void nextTick(() => document.querySelector(".interaction-button")?.focus());
+        return true;
+      }
       const camera = key === "p" && engineReady.value && allowsCampusShutter(drawer.value) &&
         scene.value?.capabilities.camera === "public";
       if (!camera && key !== "h" && !(cleanView.value && key === "escape")) return false;
@@ -1061,6 +1115,10 @@ const player = (nativeLaunch) => ({
       if (camera) void takePhoto();
       else toggleClean();
       return true;
+    }
+
+    function dismissWorldMenu(event) {
+      if (worldMenu.value && !event.target?.closest?.(".pixel-world-menu button, .interaction-button")) worldMenu.value = "";
     }
 
     function drawOutfit() {
@@ -1161,6 +1219,7 @@ const player = (nativeLaunch) => ({
             min: 1, max: 2.6,
           });
           child.addEventListener("keydown", sceneShortcut, true);
+          child.addEventListener("pointerdown", dismissWorldMenu, true);
           child.addEventListener("keydown", trackKey, true);
           child.addEventListener("keyup", trackKey, true);
           const clearMovement = () => { moveKeys.clear(); moveStick = false; movingSinceSample = false; touch.clear(); runtime.clearInput(); };
@@ -1210,6 +1269,7 @@ const player = (nativeLaunch) => ({
             clear: clearMovement,
             stop() {
               child.removeEventListener("keydown", sceneShortcut, true);
+              child.removeEventListener("pointerdown", dismissWorldMenu, true);
               child.removeEventListener("keydown", trackKey, true);
               child.removeEventListener("keyup", trackKey, true);
               child.removeEventListener("blur", clearMovement);
@@ -1329,7 +1389,7 @@ const player = (nativeLaunch) => ({
 
     function show(which, trigger) {
       cameraError.value = "";
-      interactingPeer.value = "";
+      worldMenu.value = "";
       if (which === "signin" && drawer.value !== "signin") signinReturn = drawer.value;
       if (!drawer.value) lastPanelFocus = trigger || document.activeElement;
       actionMessage.value = "";
@@ -1375,9 +1435,9 @@ const player = (nativeLaunch) => ({
       lastPanelFocus = null;
       void nextTick(() => { if (!drawer.value && !cleanView.value && focus?.isConnected) focus.focus(); });
     }
-    function openPlace(id, { interact = false } = {}) {
+    function openPlace(id, { fromWorld = false } = {}) {
       if (!getPlace(scene.value, id)) return;
-      interactingPlace.value = interact ? id : "";
+      worldPlaceDetails.value = fromWorld;
       placeBackToAtlas = drawer.value === "atlas";
       if (placeBackToAtlas) atlasListReturn = { scroll: panelBody.value?.scrollTop || 0, place: id };
       confirmPlace.value = "";
@@ -1415,11 +1475,6 @@ const player = (nativeLaunch) => ({
       pauseFollowMotion();
       stopFollowOnArrival();
       close(false);
-    }
-    function atlasFromPlace(place) {
-      if (!placeBackToAtlas) atlasFocus = place.geometry.points[0];
-      close();
-      if (drawer.value !== "atlas") show("atlas");
     }
     function travel(place) {
       if (!engine || !place?.landing) return;
@@ -1632,13 +1687,13 @@ const player = (nativeLaunch) => ({
       try { await navigator.share({ title: scene.value.schoolName, files: [file] }); }
       catch (error) { if (error.name !== "AbortError") actionMessage.value = "图片分享失败，可先保存图片"; }
     }
-    async function share(place) {
+    async function share(place, feedback = (message) => { actionMessage.value = message; }) {
       if (draftCampus) return;
       const url = shareLink(scene.value, place);
       try {
         if (navigator.share) await navigator.share({ title: place?.name || scene.value.schoolName, url });
-        else { await navigator.clipboard.writeText(url); actionMessage.value = "已复制地点链接"; }
-      } catch (error) { if (error.name !== "AbortError") actionMessage.value = url; }
+        else { await navigator.clipboard.writeText(url); feedback("已复制地点链接"); }
+      } catch (error) { if (error.name !== "AbortError") feedback(url); }
     }
     function cancelMapReturn() {
       if (!mapReturnAttempt) return;
@@ -1699,7 +1754,7 @@ const player = (nativeLaunch) => ({
       }, { flush: "post" });
     }
     watch(drawer, async (next, old) => {
-      if (next) pauseFollowMotion();
+      if (next) { worldMenu.value = ""; pauseFollowMotion(); }
       if (old === "album" && next !== "photo") clearAlbumPreview();
       if (Boolean(next) !== Boolean(old)) engine?.modal(Boolean(next));
       if (next) {
@@ -1744,17 +1799,7 @@ const player = (nativeLaunch) => ({
     watch(atlasContainer, (element) => {
       stopAtlas?.();
       if (!element) { stopAtlas = null; return; }
-      const viewport = requestAnimationFrame(() => {
-        if (atlasFocus) {
-          const svg = element.querySelector(".atlas");
-          const scale = svg?.getBoundingClientRect().width / scene.value.world.width;
-          if (Number.isFinite(scale)) {
-            element.scrollTo(atlasFocus.x * scale - element.clientWidth / 2,
-              atlasFocus.y * scale - element.clientHeight / 2);
-          }
-          atlasFocus = undefined;
-        } else element.scrollTo(atlasOffset.x, atlasOffset.y);
-      });
+      const viewport = requestAnimationFrame(() => element.scrollTo(atlasOffset.x, atlasOffset.y));
       const controls = connectAtlasControls(element, {
         getScale: () => zoom.value,
         setScale: (value) => { zoom.value = value; },
@@ -1783,6 +1828,7 @@ const player = (nativeLaunch) => ({
       addEventListener("storage", syncCheckInStorage);
       addEventListener("storage", browserAccountStorage);
       document.addEventListener("visibilitychange", interrupt);
+      document.addEventListener("pointerdown", dismissWorldMenu, true);
       document.addEventListener("visibilitychange", resumeAccountStatus);
       document.addEventListener("focusin", panelViewport.request);
       document.addEventListener("focusout", panelViewport.request);
@@ -1791,7 +1837,7 @@ const player = (nativeLaunch) => ({
     });
     function flushPose() { persistPose(true); }
     function interrupt() {
-      interactingPeer.value = "";
+      worldMenu.value = "";
       if (document.hidden) flushPose();
       pauseFollowMotion();
       engine?.clear?.();
@@ -1825,8 +1871,10 @@ const player = (nativeLaunch) => ({
       clearTimeout(joinTimer);
       clearTimeout(reactionTimer);
       clearTimeout(routeTimer);
+      clearTimeout(worldActionTimer);
       removeEventListener("keydown", keyboard); removeEventListener("keyup", keyboard);
       removeEventListener("blur", interrupt); document.removeEventListener("visibilitychange", interrupt);
+      document.removeEventListener("pointerdown", dismissWorldMenu, true);
       removeEventListener("pagehide", flushPose);
       removeEventListener("pagehide", cancelMapReturn);
       removeEventListener("pagehide", stopNativeEntry);
@@ -1905,9 +1953,9 @@ const player = (nativeLaunch) => ({
       const facts = binding && compassPlaces.value[place.id];
       const stop = checkInStops.value.find(({ id }) => id === place.id);
       const signed = stop && checkedIn.value.includes(stop.id);
-      const canSign = interactingPlace.value === place.id && canSignAt(stop);
-      const canTravel = Boolean(engineReady.value && place.landing && engine.canStand(place.landing));
-      const confirming = confirmPlace.value === place.id;
+      const canTravel = Boolean(!worldPlaceDetails.value && neighbor.value?.id !== place.id && engineReady.value &&
+        place.landing && engine.canStand(place.landing));
+      const confirming = canTravel && confirmPlace.value === place.id;
       return [
         h("div", { class: "place-context" }, [
           h(Tag, { theme: "primary", variant: "light" }, () => place.category || "校园地点"),
@@ -1922,15 +1970,13 @@ const player = (nativeLaunch) => ({
             h("a", { href: url, target: "_blank", rel: "noopener noreferrer", key: url }, title))),
         ]) : binding && place.real.accuracy === "approximate" && h("p", { class: "muted" }, "真实位置仅作约略参考"),
         signed ? h("p", { class: "muted", "data-pixel-private": "" }, "今日已签到 · 仅保存在本机") :
-          stop && !canSign && h("p", { class: "muted" }, "靠近后点「互动」即可签到。"),
-        h("div", { class: "panel-actions" }, [
-          canSign && button("签到", () => checkIn(stop), { theme: "primary", variant: "outline", title: "仅保存在本机" }),
+          stop && !worldPlaceDetails.value && h("p", { class: "muted" }, "靠近后点「互动」即可签到。"),
+        !worldPlaceDetails.value && h("div", { class: "panel-actions" }, [
           canTravel && !confirming && button("带路", () => guideTo(place), { icon: "map", theme: "primary" }),
           canTravel && !confirming && button("前往", () => { confirmPlace.value = place.id; }, { variant: "outline" }),
           button(binding ? "在真实地图看" : "看真实校区", () => realMap(place),
             { icon: "location", variant: "outline", disabled: mapReturnPending.value }),
           !draftCampus && button("分享", () => share(place), { icon: "share", variant: "text" }),
-          button("校园全图", () => atlasFromPlace(place), { icon: "map", variant: "text" }),
         ]),
         confirming && h("div", { class: "place-confirmation", role: "group", "aria-label": "确认前往" }, [
           h("p", "将角色移动到" + place.name + "的安全落点。"),
@@ -2191,16 +2237,17 @@ const player = (nativeLaunch) => ({
         alert.value && h("div", { class: "ambient-alert" }, h(Alert, { theme: "warning", message: alert.value, close: true,
           onClose: () => { alert.value = ""; } })),
         !panel && cameraError.value && h("div", { class: "camera-feedback", role: "status" }, cameraError.value),
-        !cleanView.value && canWalk && (interaction || routeMessage.value || landmarkGuide.value) && h("div", { class: "hud-context", inert: panel ? true : undefined }, [
+        !cleanView.value && canWalk && (interaction || routeMessage.value || worldActionNotice.value || landmarkGuide.value) && h("div", { class: "hud-context", inert: panel ? true : undefined }, [
           routeMessage.value && h("span", { class: "stroll-feedback", role: "status" }, routeMessage.value),
+          worldActionNotice.value && h("span", { class: "stroll-feedback", role: "status" }, worldActionNotice.value),
           landmarkGuide.value && h("div", { class: "landmark-guide-hud", "aria-label": "地标带路" }, [
             h("strong", landmarkGuide.value.label),
             button("结束带路", stopLandmarkGuide, { icon: "close", iconOnly: true, variant: "text", size: "small" }),
           ]),
-          interaction && button("互动", () => interact(interaction), { class: "hud-button interaction-button",
-            title: interaction.name, "aria-expanded": interaction.peer && interactingPeer.value === interaction.peer.id }),
+          interaction && button("互动", (event) => interact(interaction, event), { class: "hud-button interaction-button", "data-pixel-secret": "",
+            "data-ripple": "rgba(255,255,255,.22)", title: interaction.name, "aria-expanded": interaction.key === worldMenu.value }),
         ]),
-        !cleanView.value && h("footer", { class: "hud-bottom", inert: panel ? true : undefined }, [
+        !cleanView.value && !worldMenu.value && h("footer", { class: "hud-bottom", inert: panel ? true : undefined }, [
           h("div", { class: "hud-actions" }, [
             canPhoto && button("拍照", () => takePhoto(), { icon: "camera", theme: "primary", disabled: !engineReady.value, class: "hud-button photo-button" }),
             canWalk && button("聊天", (event) => show("chat", event.currentTarget), { icon: "chat", class: "hud-button" }),
