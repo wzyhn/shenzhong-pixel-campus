@@ -8,7 +8,7 @@ await mkdir(out, { recursive: true });
 const files = [
   'bgm.mjs', 'campus-album.mjs', 'campus-appearance.css', 'campus-appearance.mjs', 'campus-outfit.mjs', 'campus-author.mjs',
   'campus-camera.mjs', 'campus-chat.css', 'campus-chat.mjs', 'campus-clues.css', 'campus-clues.mjs',
-  'campus-embed.mjs', 'campus-floating-stick.mjs', 'campus-hud.css', 'campus-hud.mjs',
+  'campus-embed.mjs', 'campus-floating-stick.mjs', 'campus-game-controls.mjs', 'campus-hud.css', 'campus-hud.mjs',
   'campus-identity.mjs', 'campus-mobile.css', 'campus-overview.css', 'campus-overview.mjs', 'campus-room.mjs',
 ];
 for (const file of files) await cp(path.join(source, file), path.join(out, file));

@@ -227,6 +227,11 @@ body.campus-hud-hidden .campus-chat-layer {
   pointer-events: auto;
 }
 
+.campus-chat-panel > .t-dialog__body {
+  padding: 0;
+  color: inherit;
+}
+
 .campus-chat-section {
   color: var(--campus-chat-ink);
 }
@@ -261,17 +266,23 @@ body.campus-hud-hidden .campus-chat-layer {
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
+}
+
+.campus-chat-input .t-input {
   min-height: 43px;
   padding: 7px 9px;
   border: 1px solid var(--campus-chat-line);
   border-radius: 7px;
   background: var(--campus-chat-item);
   color: var(--campus-chat-ink);
-  font: inherit;
+}
+
+.campus-chat-input .t-input__inner {
+  color: inherit;
   font-size: 16px;
 }
 
-.campus-chat-input::placeholder {
+.campus-chat-input .t-input__inner::placeholder {
   color: var(--campus-chat-muted);
   opacity: 1;
 }

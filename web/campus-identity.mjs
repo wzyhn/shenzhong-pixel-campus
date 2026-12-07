@@ -608,11 +608,10 @@ export function createCampusIdentity({
   };
 }
 
-export function mountCampusNickname(host, { identity, onSession }) {
+export function mountCampusNickname(host, { design, identity, onSession }) {
   const doc = host.ownerDocument;
-  const loading = doc.createElement("p");
-  loading.setAttribute("role", "status");
-  loading.textContent = "正在打开校园…";
+  const loading = design.loading("正在打开校园…");
+  const loadError = design.alert("", "error");
   host.replaceChildren(loading);
   const viewport = doc.defaultView?.visualViewport;
   function resizeEntry() {
@@ -633,9 +632,8 @@ export function mountCampusNickname(host, { identity, onSession }) {
     admitted = true;
     onSession(session);
   }
-  async function form(repairSession = null) {
+  function form(repairSession = null) {
     try {
-      const design = await import("./tdesign.mjs");
       if (destroyed || admitted) return;
       const repair = Boolean(repairSession?.user.nicknameConflict);
       appearance?.destroy();
@@ -650,9 +648,14 @@ export function mountCampusNickname(host, { identity, onSession }) {
       hint.id = "campus-nickname-hint";
       hint.className = "campus-setup-hint";
       hint.textContent = "1–24 个字符，可用化名，校园内可见。";
-      const status = doc.createElement("p");
+      const status = design.alert("");
       status.id = "campus-nickname-status";
       status.setAttribute("role", "status");
+      status.hidden = true;
+      function report(text, theme = "info") {
+        status.setText(text, theme);
+        status.hidden = !text;
+      }
       const header = doc.createElement("header");
       header.className = "campus-setup-header";
       const heading = doc.createElement("h1");
@@ -668,8 +671,7 @@ export function mountCampusNickname(host, { identity, onSession }) {
       fields.className = "campus-nickname-form campus-setup";
       fields.setAttribute("aria-labelledby", heading.id);
       if (repair) fields.classList.add("campus-setup--repair");
-      const button = design.button(repair ? "保存并进入校园" : "进入校园", undefined, "primary");
-      button.type = "submit";
+      const button = design.button(repair ? "保存并进入校园" : "进入校园", undefined, "primary", { type: "submit" });
       button.disabled = true;
       const setup = repair ? null : mountCampusAppearance({ doc, design });
       appearance = setup;
@@ -694,7 +696,7 @@ export function mountCampusNickname(host, { identity, onSession }) {
         setup?.describe(control.value);
         if (control.hasAttribute("aria-invalid")) {
           control.removeAttribute("aria-invalid");
-          status.textContent = "";
+          report("");
         }
       });
       let previewReady = repair;
@@ -702,20 +704,20 @@ export function mountCampusNickname(host, { identity, onSession }) {
         control.value = repairSession.user.nickname;
         control.setAttribute("aria-invalid", "true");
         button.disabled = false;
-        status.textContent = "这个昵称已有人使用，请换一个昵称后继续。";
+        report("这个昵称已有人使用，请换一个昵称后继续。", "warning");
       }
       void setup?.ready.then(() => {
         if (destroyed) return;
         previewReady = true;
         button.disabled = false;
       }, () => {
-        if (!destroyed) status.textContent = "校园预览未能加载，请刷新后重试。";
+        if (!destroyed) report("校园预览未能加载，请刷新后重试。", "error");
       });
       fields.addEventListener("submit", async event => {
         event.preventDefault();
         if (busy || destroyed || !previewReady) return;
         if (!validNickname(control.value.trim())) {
-          status.textContent = "请填写 1–24 个字符的昵称。";
+          report("请填写 1–24 个字符的昵称。", "warning");
           control.setAttribute("aria-invalid", "true");
           control.focus();
           return;
@@ -724,16 +726,16 @@ export function mountCampusNickname(host, { identity, onSession }) {
         button.disabled = true;
         control.removeAttribute("aria-invalid");
         setup?.setDisabled(true);
-        status.textContent = repair ? "正在保存昵称…" : "正在进入校园…";
+        report(repair ? "正在保存昵称…" : "正在进入校园…");
         try {
           const result = repair ? await identity.rename(control.value) : await identity.login(control.value, setup.value());
           if (result.user.nicknameConflict) void form(result);
           else enter(result);
         } catch (error) {
           if (!destroyed) {
-            status.textContent = error instanceof NicknameTaken || error instanceof NicknameRateLimited ||
+            report(error instanceof NicknameTaken || error instanceof NicknameRateLimited ||
               error instanceof PlayerBanned || error instanceof CampusMaintenance ? error.message :
-              repair ? "暂时无法保存昵称，请重试。" : "暂时无法进入校园，请重试。";
+              repair ? "暂时无法保存昵称，请重试。" : "暂时无法进入校园，请重试。", "error");
             if (error instanceof NicknameTaken) {
               control.setAttribute("aria-invalid", "true");
               control.focus({ preventScroll: true });
@@ -749,26 +751,23 @@ export function mountCampusNickname(host, { identity, onSession }) {
         }
       });
     } catch {
-      if (!destroyed) loading.textContent = "校园入口暂时无法打开，请刷新重试。";
+      if (!destroyed) {
+        loadError.setText("校园入口暂时无法打开，请刷新重试。");
+        host.replaceChildren(loadError, design.button("重试", load, "primary"));
+      }
     }
   }
   function load() {
     host.replaceChildren(loading);
-    loading.textContent = "正在打开校园…";
     void identity.load().then(session => {
       if (destroyed) return;
       if (!session || session.user.nicknameConflict) return form(session);
       enter(session);
-    }, async (error) => {
+    }, (error) => {
       if (destroyed) return;
-      loading.textContent = error instanceof PlayerBanned || error instanceof CampusMaintenance
-        ? error.message : "暂时无法确认校园登录。";
-      try {
-        const design = await import("./tdesign.mjs");
-        if (!destroyed) host.append(design.button("重试", load, "primary"));
-      } catch {
-        if (!destroyed) loading.textContent = "校园入口暂时无法打开，请刷新重试。";
-      }
+      loadError.setText(error instanceof PlayerBanned || error instanceof CampusMaintenance
+        ? error.message : "暂时无法确认校园登录。");
+      host.replaceChildren(loadError, design.button("重试", load, "primary"));
     });
   }
   load();

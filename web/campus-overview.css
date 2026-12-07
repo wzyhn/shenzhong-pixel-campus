@@ -243,6 +243,10 @@
 }
 
 .campus-overview-search {
+  width: 100%;
+}
+
+.campus-overview-search .t-input {
   box-sizing: border-box;
   width: 100%;
   min-height: 44px;
@@ -252,11 +256,14 @@
   background: #0e232a;
   color: var(--overview-ink);
   color-scheme: dark;
-  font: inherit;
+}
+
+.campus-overview-search .t-input__inner {
+  color: inherit;
   font-size: 16px;
 }
 
-.campus-overview-search::placeholder {
+.campus-overview-search .t-input__inner::placeholder {
   color: var(--overview-muted);
 }
 

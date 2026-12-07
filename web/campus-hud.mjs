@@ -17,7 +17,7 @@ const weather = [
   ["day", "晴天", "sun"],
   ["night", "夜晚", "moon"],
   ["rain", "下雨", "rain"],
-  ["snow", "下雪", "weather"],
+  ["snow", "下雪", "snow"],
 ];
 
 export function isCampusResizeDeliveryError(message) {
@@ -145,7 +145,7 @@ function connectBlankMapTap(child, blocked, toggle) {
   };
 }
 
-export function connectCampusQuickControls(child, bgm, toggleEffects) {
+export function connectCampusQuickControls(child, design, bgm, toggleEffects) {
   const doc = child.document;
   const chrome = doc.getElementById("ppChrome");
   const stage = doc.getElementById("ppStage");
@@ -176,18 +176,9 @@ export function connectCampusQuickControls(child, bgm, toggleEffects) {
   panel.append(sound, climates);
 
   function button(label, icon, run, showLabel = false) {
-    const control = doc.createElement("button");
-    control.type = "button";
-    control.setAttribute("aria-label", label);
-    control.title = label;
-    control.innerHTML = child.PPTD.icon(icon);
-    if (showLabel) {
-      const name = doc.createElement("span");
-      name.textContent = label;
-      control.append(name);
-    }
-    control.addEventListener("click", run);
-    return control;
+    return design.button(showLabel ? label : "", run, "", {
+      symbol: icon, "aria-label": label, title: label, variant: "text",
+    });
   }
 
   const music = button(
@@ -380,7 +371,7 @@ export function connectCampusQuickControls(child, bgm, toggleEffects) {
   };
 }
 
-export function connectCampusHud(child, frame) {
+export function connectCampusHud(child, frame, design) {
   const doc = child.document;
   const parent = frame.ownerDocument.defaultView;
   const card = doc.getElementById("ppPeople");
@@ -447,15 +438,10 @@ export function connectCampusHud(child, frame) {
     if (!action || action.parentElement.classList.contains("campus-position-settings")) return;
     const row = doc.createElement("div");
     row.className = "campus-position-settings";
-    const close = doc.createElement("button");
-    close.type = "button";
-    close.className = "campus-position-close";
-    close.textContent = "关闭";
-    close.setAttribute("aria-label", "关闭位置设置");
-    close.addEventListener("click", () => {
+    const close = design.button("关闭", () => {
       if (closeSettings())
         card.querySelector('[data-person="self"]')?.focus({ preventScroll: true });
-    });
+    }, "campus-position-close", { "aria-label": "关闭位置设置" });
     action.replaceWith(row);
     row.append(action, close);
   }
@@ -517,13 +503,10 @@ export function connectCampusHud(child, frame) {
       canvas.before(slot);
       const hidden = canvas.getAttribute("aria-hidden");
       canvas.setAttribute("aria-hidden", "true");
-      const button = doc.createElement("button");
-      button.className = "campus-quick-map";
-      button.type = "button";
-      button.setAttribute("aria-label", "打开校园全图");
-      button.setAttribute("aria-haspopup", "dialog");
-      button.append(canvas, "全图");
-      button.addEventListener("click", () => open(button));
+      const button = design.button("全图", () => open(button), "campus-quick-map", {
+        "aria-label": "打开校园全图", "aria-haspopup": "dialog", variant: "text",
+      });
+      button.prepend(canvas);
       returnHome.after(button);
       restoreMiniMap = () => {
         slot.replaceWith(canvas);

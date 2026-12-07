@@ -43,7 +43,7 @@ function openAlbum(child, name) {
   return requestValue(request);
 }
 
-export function connectCampusAlbum(child, { principalID, current, fetcher = globalThis.fetch.bind(globalThis) }) {
+export function connectCampusAlbum(child, { design, principalID, current, fetcher = globalThis.fetch.bind(globalThis) }) {
   const scope = `trial:${encodeURIComponent(principalID)}`;
   const name = `paperplane-campus-photos-v1:${scope}`;
   const queue = `paperplane-campus-album-pending-v1:${scope}:`;
@@ -208,13 +208,13 @@ export function connectCampusAlbum(child, { principalID, current, fetcher = glob
     let note = foot.querySelector("[data-campus-album-status]");
     if (!text) { note?.remove(); return; }
     if (!note) {
-      note = child.document.createElement("p");
+      note = design.alert(text, "warning");
       note.className = "ppc-note";
       note.dataset.campusAlbumStatus = "";
       note.setAttribute("role", "status");
       foot.append(note);
     }
-    if (note.textContent !== notice) note.textContent = notice;
+    note.setText(notice);
   }
 
   async function synchronize() {

@@ -17,7 +17,6 @@ function element(doc, tag, className, text) {
   const node = doc.createElement(tag);
   if (className) node.className = className;
   if (text) node.textContent = text;
-  if (tag === "button") node.type = "button";
   return node;
 }
 
@@ -94,7 +93,7 @@ function trackSearchViewport(child, map, search, directory) {
   };
 }
 
-function decorateMap(child, map, opener) {
+function decorateMap(child, design, map, opener) {
   const doc = child.document;
   const game = child.PPGame;
   const frame = map.querySelector(".pp-map-viewport");
@@ -110,11 +109,10 @@ function decorateMap(child, map, opener) {
   const heading = element(doc, "h2", "", "校园全图");
   heading.id = "campus-overview-title";
   const here = element(doc, "p", "campus-overview-here", "当前位置 · " + location);
-  const close = element(doc, "button", "campus-overview-close", "关闭全图");
+  const close = design.button("关闭全图", () => map.click(), "campus-overview-close");
   const title = element(doc, "div");
   title.append(heading, here);
   header.append(title, close);
-  close.addEventListener("click", () => map.click());
   header.addEventListener("click", (event) => event.stopPropagation());
 
   const markerLayer = element(doc, "div", "campus-overview-pins");
@@ -142,21 +140,22 @@ function decorateMap(child, map, opener) {
   const directoryTitle = element(doc, "h3", "", "校园地标");
   directoryTitle.id = "campus-overview-directory";
   directory.setAttribute("aria-labelledby", directoryTitle.id);
-  const search = element(doc, "input", "campus-overview-search");
-  search.type = "search";
-  search.placeholder = "搜索地标";
-  search.setAttribute("aria-label", "搜索校园地标");
+  const { element: searchField, control: search } = design.field("input", {
+    className: "campus-overview-search", type: "search", placeholder: "搜索地标",
+    "aria-label": "搜索校园地标",
+  });
   const selection = element(doc, "div", "campus-overview-selection");
   selection.hidden = true;
   const selectedName = element(doc, "strong");
   selectedName.tabIndex = -1;
-  const visit = element(doc, "button", "campus-overview-visit", "前往");
-  const outcome = element(doc, "p", "campus-overview-outcome");
+  const visit = design.button("前往", undefined, "campus-overview-visit primary");
+  const outcome = design.alert("", "warning");
+  outcome.classList.add("campus-overview-outcome");
   outcome.hidden = true;
   outcome.setAttribute("role", "status");
   selection.append(selectedName, visit, outcome);
   const list = element(doc, "div", "campus-overview-list");
-  directory.append(directoryTitle, search, selection, list);
+  directory.append(directoryTitle, searchField, selection, list);
   directory.addEventListener("click", (event) => event.stopPropagation());
 
   let selected;
@@ -196,20 +195,19 @@ function decorateMap(child, map, opener) {
       map.click();
       return;
     }
-    outcome.textContent = "暂时无法前往，请重新选择地标。";
+    outcome.setText("暂时无法前往，请重新选择地标。");
     outcome.hidden = false;
   });
 
   for (const place of places) {
     if (!Number.isFinite(place.x) || !Number.isFinite(place.y)) continue;
-    const pin = element(doc, "button", "campus-overview-pin", place.label);
+    const pin = design.button(place.label, () => select(place), "campus-overview-pin", { size: "small" });
     pin.tabIndex = -1;
     pin.style.left = 100 * place.x / world.width + "%";
     pin.style.top = 100 * place.y / world.height + "%";
     if (place.x > 54) pin.classList.add("campus-overview-pin-end");
     if (place.x < 8) pin.classList.add("campus-overview-pin-start");
     pin.addEventListener("pointerdown", (event) => event.stopPropagation());
-    pin.addEventListener("click", () => select(place));
     pins.set(place.id, pin);
     markerLayer.append(pin);
   }
@@ -231,8 +229,7 @@ function decorateMap(child, map, opener) {
         groups.set(place.category, items);
       }
       const item = element(doc, "li");
-      const button = element(doc, "button", "campus-overview-place", place.label);
-      button.addEventListener("click", () => select(place));
+      const button = design.button(place.label, () => select(place), "campus-overview-place");
       if (place.id === currentId) {
         button.append(element(doc, "span", "campus-overview-current", "当前位置"));
       }
@@ -240,7 +237,7 @@ function decorateMap(child, map, opener) {
       item.append(button);
       groups.get(place.category).append(item);
     }
-    if (!choices.size) list.append(element(doc, "p", "campus-overview-empty", "没有找到匹配的地标。"));
+    if (!choices.size) list.append(design.empty("没有找到匹配的地标。", "campus-overview-empty"));
     updateSelection();
   }
   search.addEventListener("input", renderPlaces);
@@ -270,7 +267,7 @@ function decorateMap(child, map, opener) {
   };
 }
 
-export function connectCampusOverview(child, { dismissEmoji } = {}) {
+export function connectCampusOverview(child, { design, dismissEmoji } = {}) {
   const doc = child.document;
   const stage = doc.getElementById("ppStage");
   const trigger = doc.getElementById("pp-location");
@@ -295,7 +292,7 @@ export function connectCampusOverview(child, { dismissEmoji } = {}) {
     }
     const opener = pendingOpener ?? emojiOpener ?? doc.activeElement;
     pendingOpener = null;
-    current = decorateMap(child, map, opener === doc.body ? trigger : opener);
+    current = decorateMap(child, design, map, opener === doc.body ? trigger : opener);
   }
 
   const observer = new child.MutationObserver(sync);

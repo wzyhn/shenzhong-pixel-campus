@@ -50,14 +50,7 @@ function element(doc, tag, className, text) {
   return node;
 }
 
-function button(doc, text, onClick, kind = "") {
-  const control = element(doc, "button", `campus-clue-button${kind ? ` ${kind}` : ""}`, text);
-  control.type = "button";
-  control.addEventListener("click", onClick);
-  return control;
-}
-
-export function connectCampusClues(child, { incoming, visit, href, fetcher = globalThis.fetch.bind(globalThis) } = {}) {
+export function connectCampusClues(child, { design, incoming, visit, href, fetcher = globalThis.fetch.bind(globalThis) } = {}) {
   const doc = child.document;
   const stage = doc.getElementById("ppStage");
   const game = child.PPGame;
@@ -70,53 +63,56 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
   let styled = false;
   let modal = false;
   let question;
+  let answers;
   let focusBefore;
   let noticeTimer;
   const stylesheet = new AbortController();
   if (!stage || !principal || !authorized() || typeof visit !== "function" || typeof href !== "function") {
     return { open: async () => false, destroy() {}, ready: Promise.resolve(false) };
   }
+  const button = (text, action, kind = "", props) => design.button(text, action,
+    `campus-clue-button ${kind === "campus-clue-primary" ? kind + " primary" : kind}`, props);
 
   const style = element(doc, "style");
   const overlay = element(doc, "div", "campus-clue-overlay");
   overlay.hidden = true;
-  const panel = element(doc, "section", "campus-clue-panel");
-  panel.setAttribute("role", "dialog");
-  panel.setAttribute("aria-modal", "true");
-  panel.setAttribute("aria-labelledby", "campus-clue-heading");
+  const { element: panel, body: panelBody } = design.dialogCard("campus-clue-panel", {
+    "aria-labelledby": "campus-clue-heading",
+  });
   const head = element(doc, "header", "campus-clue-head");
   const heading = element(doc, "h2", "", "校园线索");
   heading.id = "campus-clue-heading";
   heading.tabIndex = -1;
-  const back = button(doc, "返回线索", () => { void showList(); });
+  const back = button("返回线索", () => { void showList(); });
   back.dataset.clueAction = "list";
   back.hidden = true;
-  const close = button(doc, "关闭", () => closeDialog(true));
+  const close = button("关闭", () => closeDialog(true));
   close.dataset.clueAction = "close";
   close.setAttribute("aria-label", "关闭校园线索");
   head.append(heading, back, close);
   const body = element(doc, "div", "campus-clue-body");
-  const status = element(doc, "p", "campus-clue-status");
+  const status = design.alert("");
+  status.classList.add("campus-clue-status");
   status.setAttribute("role", "status");
   status.hidden = true;
-  panel.append(head, body, status);
+  panelBody.append(head, body, status);
   overlay.append(panel);
 
   const arrival = element(doc, "section", "campus-clue-arrival");
   arrival.hidden = true;
   arrival.setAttribute("aria-label", "线索到访");
   const arrivalLabel = element(doc, "span", "campus-clue-destination");
-  const photo = button(doc, "拍同款", () => {
+  const photo = button("拍同款", () => {
     const camera = doc.getElementById("pp-camera");
     if (authorized() && !arrival.hidden && camera && !camera.disabled) camera.click();
   }, "campus-clue-primary");
   photo.dataset.clueAction = "photo";
-  const continueRoam = button(doc, "继续漫游", () => { arrival.hidden = true; });
+  const continueRoam = button("继续漫游", () => { arrival.hidden = true; });
   continueRoam.dataset.clueAction = "roam";
   arrival.append(arrivalLabel, photo, continueRoam);
 
-  function say(text = "") {
-    status.textContent = text;
+  function say(text = "", theme = "info") {
+    status.setText(text, theme);
     status.hidden = !text;
   }
 
@@ -141,6 +137,8 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
     if (!modal) return;
     modal = false;
     question = undefined;
+    answers?.destroy();
+    answers = undefined;
     body.replaceChildren();
     overlay.hidden = true;
     game.setModal?.(false);
@@ -155,6 +153,8 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
   function setView(title, showBack) {
     heading.textContent = title;
     back.hidden = !showBack;
+    answers?.destroy();
+    answers = undefined;
     body.replaceChildren();
     body.scrollTop = 0;
     say();
@@ -182,8 +182,8 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
   }
 
   function retry(text, load) {
-    say(text);
-    body.append(button(doc, "重试", load, "campus-clue-primary"));
+    say(text, "warning");
+    body.append(button("重试", load, "campus-clue-primary"));
   }
 
   async function showList() {
@@ -207,7 +207,7 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
     const list = element(doc, "ul", "campus-clue-list");
     for (const item of rows) {
       const entry = element(doc, "li");
-      const link = button(doc, item.title, () => { void showQuestion(item.id); }, "campus-clue-list-button");
+      const link = button(item.title, () => { void showQuestion(item.id); }, "campus-clue-list-button");
       link.dataset.clueId = item.id;
       entry.append(link);
       list.append(entry);
@@ -250,21 +250,14 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
     let selected;
     let pictureReady = false;
     let sending = false;
-    for (const choice of item.choices) {
-      const label = element(doc, "label", "campus-clue-choice");
-      const control = element(doc, "input");
-      control.type = "radio";
-      control.name = "campus-clue-choice";
-      control.value = choice.id;
-      const text = element(doc, "span", "", choice.label);
-      control.addEventListener("change", () => { selected = choice.id; enabled(); });
-      label.append(control, text);
-      group.append(label);
-    }
+    answers = design.radioGroup({
+      name: "campus-clue-choice", choices: item.choices, itemClass: "campus-clue-choice",
+      onChange(value) { selected = value; enabled(); },
+    });
+    group.append(answers.element);
     const actions = element(doc, "div", "campus-clue-actions");
-    const submit = element(doc, "button", "campus-clue-button campus-clue-primary", "提交答案");
-    submit.type = "submit";
-    const shareLink = button(doc, "分享题目", () => share(item));
+    const submit = button("提交答案", undefined, "campus-clue-primary", { type: "submit" });
+    const shareLink = button("分享题目", () => share(item));
     shareLink.dataset.clueAction = "share";
     actions.append(shareLink, submit);
     form.append(group, actions);
@@ -309,7 +302,7 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
     setView(answer.correct ? "答对了" : "这次没猜中", true);
     const description = element(doc, "p", "campus-clue-outcome", `线索地点 · ${answer.place.label}`);
     const actions = element(doc, "div", "campus-clue-actions");
-    const go = button(doc, "去现场", () => {
+    const go = button("去现场", () => {
       if (!authorized()) return;
       closeDialog();
       let reached = false;
@@ -324,7 +317,7 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
       }
     }, "campus-clue-primary");
     go.dataset.clueAction = "visit";
-    const shareLink = button(doc, "分享题目", () => share(item));
+    const shareLink = button("分享题目", () => share(item));
     shareLink.dataset.clueAction = "share";
     actions.append(shareLink, go);
     body.append(description, actions);
@@ -338,7 +331,8 @@ export function connectCampusClues(child, { incoming, visit, href, fetcher = glo
       event.stopImmediatePropagation();
       closeDialog(true);
     } else if (event.key === "Tab") {
-      const focusable = [...panel.querySelectorAll("button,input")].filter(node => !node.matches(":disabled") && node.getClientRects().length);
+      const focusable = [...panel.querySelectorAll("button,[tabindex='0']")].filter(node =>
+        !node.matches(":disabled") && !node.closest("fieldset:disabled") && node.getClientRects().length);
       if (!focusable.length) return;
       if (event.shiftKey && (doc.activeElement === focusable[0] || doc.activeElement === heading)) {
         event.preventDefault();

@@ -203,7 +203,7 @@ body.campus-hud-hidden #campus-author,
   box-shadow: 0 2px 10px #0a161977;
 }
 
-#campus-author-contact div {
+#campus-author-contact .campus-author-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
@@ -211,14 +211,14 @@ body.campus-hud-hidden #campus-author,
   margin-top: 5px;
 }
 
-#campus-author-contact input {
-  min-width: 0;
-  padding: 5px;
-  color: inherit;
-  font: inherit;
+#campus-author-contact .t-input {
   border: 1px solid var(--campus-control-stroke);
   border-radius: 5px;
   background: transparent;
+  color: inherit;
+}
+
+#campus-author-contact input {
   user-select: text;
 }
 
