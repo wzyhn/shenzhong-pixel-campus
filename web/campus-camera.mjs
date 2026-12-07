@@ -113,7 +113,7 @@ function captureOverlays(win, bounds) {
   }
   add(walk, [walk?.querySelector(".prs-distance")]);
   for (const arrival of doc.querySelectorAll(".campus-clue-arrival")) {
-    add(arrival, [...arrival.querySelectorAll(":scope > .campus-clue-destination, :scope > button")]);
+    add(arrival, [arrival.querySelector(":scope > .campus-clue-destination")]);
   }
   for (const element of doc.querySelectorAll("[data-campus-capture='public-task'],[data-campus-capture='public-location']")) {
     if (!top?.contains(element) && !roster?.contains(element) && !walk?.contains(element)) add(element, [element]);
@@ -216,7 +216,7 @@ function readableFrame(doc, canvas) {
 
 // B401's stock getFrame requests a separate clean render that skips peers,
 // names, speech and route drawing. Listen to one normally composed frame.
-export function beginCampusCapture(win, signal) {
+export function beginCampusCapture(win, signal, { unlabelled = false, includeOverlays = true } = {}) {
   const pending = pendingFrames.get(win);
   if (pending) return pending;
   const doc = win.document;
@@ -243,6 +243,7 @@ export function beginCampusCapture(win, signal) {
       reject(new Error("Campus scene is not ready"));
     }
     function observe(ctx, ...args) {
+      const underlay = unlabelled && ctx.canvas ? freeze(doc, ctx.canvas) : null;
       const result = Reflect.apply(drawLabels, this, [ctx, ...args]);
       restore();
       // Resume after B401 presents this same frame. Both sources contain the
@@ -257,8 +258,9 @@ export function beginCampusCapture(win, signal) {
           const snapshot = surface && visible(win, world) &&
             (readableFrame(doc, world) || readableFrame(doc, ctx.canvas));
           if (!snapshot) throw new Error("Campus scene is not readable");
-          resolve({ frame: addOverlays(snapshot, bounds, captureOverlays(win, surface)),
-            context: win.PPGame.getContext?.() });
+          const overlays = includeOverlays ? captureOverlays(win, surface) : [];
+          resolve({ frame: addOverlays(snapshot, bounds, overlays),
+            underlay: underlay && addOverlays(underlay, bounds, overlays), context: win.PPGame.getContext?.() });
         } catch (error) { reject(error); }
       });
       return result;
