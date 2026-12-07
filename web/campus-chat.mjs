@@ -79,18 +79,14 @@ function createElement(doc, name, className, content) {
   return element;
 }
 
-function createButton(doc, text, className = "campus-chat-button") {
-  const button = createElement(doc, "button", className, text);
-  button.type = "button";
-  return button;
-}
-
-export function connectCampusChat(child, { identity, fetcher = globalThis.fetch.bind(globalThis) }) {
+export function connectCampusChat(child, { design, identity, fetcher = globalThis.fetch.bind(globalThis) }) {
   const doc = child.document;
   const stage = doc.getElementById("ppStage");
   const game = child.PPGame;
   const scope = identity.current()?.user?.id;
   if (!stage || !game || !accountID.test(scope)) throw new TypeError("Campus chat needs the verified current campus");
+  const createButton = (text, className = "campus-chat-button", props) =>
+    design.button(text, undefined, className, props);
 
   const cleanup = [];
   const pendingRequests = new Set();
@@ -128,8 +124,8 @@ export function connectCampusChat(child, { identity, fetcher = globalThis.fetch.
   const surface = createElement(doc, "div", "campus-chat-feed-surface");
   const indicator = createElement(doc, "span", "campus-chat-indicator");
   indicator.setAttribute("aria-hidden", "true");
-  indicator.innerHTML = child.PPTD?.icon("chat") || "";
-  const open = createButton(doc, undefined, "campus-chat-feed-open");
+  indicator.append(design.icon("chat"));
+  const open = createButton(undefined, "campus-chat-feed-open", { variant: "text" });
   open.setAttribute("aria-label", "公屏聊天");
   open.setAttribute("aria-controls", "campus-chat-dialog");
   open.setAttribute("aria-expanded", "false");
@@ -144,31 +140,27 @@ export function connectCampusChat(child, { identity, fetcher = globalThis.fetch.
   surface.append(indicator, feed, empty, open);
   top.append(surface);
 
-  const panel = createElement(doc, "div", "campus-chat-panel");
-  panel.id = "campus-chat-dialog";
+  const { element: panel, body: panelBody } = design.dialogCard("campus-chat-panel", {
+    id: "campus-chat-dialog", "aria-label": "公屏聊天",
+  });
   panel.hidden = true;
-  panel.setAttribute("role", "dialog");
-  panel.setAttribute("aria-modal", "true");
-  panel.setAttribute("aria-label", "公屏聊天");
   const composer = createElement(doc, "section", "campus-chat-section");
   composer.id = "campus-chat-composer";
   const composerTools = createElement(doc, "div", "campus-chat-tools");
   const composerTitle = createElement(doc, "strong", "", "公屏聊天");
-  const openHistory = createButton(doc, "聊天记录");
-  const closeComposer = createButton(doc, "收起", "campus-chat-button campus-chat-close");
+  const openHistory = createButton("聊天记录");
+  const closeComposer = createButton("收起", "campus-chat-button campus-chat-close", { variant: "text" });
   composerTools.append(composerTitle, openHistory, closeComposer);
   const form = createElement(doc, "form", "campus-chat-form");
-  const input = createElement(doc, "input", "campus-chat-input");
-  input.type = "text";
-  input.placeholder = "跟在场的同学说点什么";
-  input.setAttribute("aria-label", "校园公屏消息");
-  input.setAttribute("enterkeyhint", "send");
-  input.setAttribute("autocomplete", "off");
-  const submit = createButton(doc, "发送", "campus-chat-button campus-chat-send");
-  submit.type = "submit";
+  const { element: inputField, control: input } = design.field("input", {
+    className: "campus-chat-input", placeholder: "跟在场的同学说点什么",
+    "aria-label": "校园公屏消息", enterkeyhint: "send", autocomplete: "off",
+  });
+  const submit = createButton("发送", "campus-chat-button campus-chat-send primary", { type: "submit" });
   submit.disabled = true;
-  form.append(input, submit);
-  const feedback = createElement(doc, "p", "campus-chat-feedback");
+  form.append(inputField, submit);
+  const feedback = design.alert("", "warning");
+  feedback.classList.add("campus-chat-feedback");
   feedback.setAttribute("role", "status");
   feedback.hidden = true;
   composer.append(composerTools, form, feedback);
@@ -178,11 +170,11 @@ export function connectCampusChat(child, { identity, fetcher = globalThis.fetch.
   emoji.hidden = true;
   emoji.setAttribute("aria-label", "校园表情");
   const emojiTools = createElement(doc, "div", "campus-chat-tools");
-  const closeEmoji = createButton(doc, "收起", "campus-chat-button campus-chat-close");
+  const closeEmoji = createButton("收起", "campus-chat-button campus-chat-close", { variant: "text" });
   emojiTools.append(createElement(doc, "strong", "", "校园表情"), closeEmoji);
   const emojiGrid = createElement(doc, "div", "campus-chat-emoji-grid");
   Array.from(game.emotes || []).forEach((glyph, index) => {
-    const button = createButton(doc, glyph, "campus-chat-button campus-chat-emoji-button");
+    const button = createButton(glyph, "campus-chat-button campus-chat-emoji-button");
     button.setAttribute("aria-label", `发送${glyphNames[index] || glyph}`);
     button.addEventListener("click", () => {
       if (authorized() && game.react(glyph)) setPanel("", trigger);
@@ -194,14 +186,14 @@ export function connectCampusChat(child, { identity, fetcher = globalThis.fetch.
   const history = createElement(doc, "section", "campus-chat-section");
   history.id = "campus-chat-history";
   const historyTools = createElement(doc, "div", "campus-chat-tools");
-  const back = createButton(doc, "返回聊天", "campus-chat-button campus-chat-close");
+  const back = createButton("返回聊天", "campus-chat-button campus-chat-close", { variant: "text" });
   historyTools.append(createElement(doc, "strong", "", "聊天记录"), back);
   const historyState = createElement(doc, "p", "campus-chat-history-state", "正在读取聊天记录…");
   historyState.setAttribute("role", "status");
   const historyList = createElement(doc, "ol", "campus-chat-history");
   historyList.setAttribute("aria-label", "最近公开消息");
   history.append(historyTools, historyState, historyList);
-  panel.append(composer, history);
+  panelBody.append(composer, history);
   ui.append(top, panel, emoji);
 
   const stockChat = doc.getElementById("pp-chat");
@@ -263,11 +255,12 @@ export function connectCampusChat(child, { identity, fetcher = globalThis.fetch.
     const closed = backendState === "closed";
     input.readOnly = closed;
     submit.disabled = busy || composing || closed || !normalizeCampusChatText(input.value) || !authorized();
-    submit.textContent = busy ? "正在发送" : "发送";
+    design.buttonText(submit, busy ? "正在发送" : "发送");
     const availability = closed ? "公屏聊天暂不可用，草稿会保留。" :
       backendState === "offline" ? "暂时无法读取公屏，可以继续编辑。" : "";
-    feedback.textContent = composerFeedback || (length > maxText ? `最多 ${maxText} 字` : availability);
-    feedback.hidden = !feedback.textContent;
+    const text = composerFeedback || (length > maxText ? `最多 ${maxText} 字` : availability);
+    feedback.setText(text);
+    feedback.hidden = !text;
   }
 
   function announce(text = "") {
@@ -334,7 +327,7 @@ export function connectCampusChat(child, { identity, fetcher = globalThis.fetch.
     time.dateTime = message.created_at;
     header.append(author, time);
     if (message.own) {
-      const remove = createButton(doc, confirmation === message.id ? "确认撤回" : "撤回", "campus-chat-button campus-chat-revoke");
+      const remove = createButton(confirmation === message.id ? "确认撤回" : "撤回", "campus-chat-button campus-chat-revoke");
       remove.disabled = busy;
       remove.addEventListener("click", () => {
         if (confirmation === message.id) void revoke(message.id);

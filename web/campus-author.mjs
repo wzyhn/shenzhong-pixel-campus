@@ -1,15 +1,13 @@
 import { wechatID } from "./campus-contact.mjs";
 
-export function connectCampusAuthor(child) {
+export function connectCampusAuthor(child, design) {
   const doc = child.document;
   const stage = doc.getElementById("ppStage");
   if (!wechatID || !stage || doc.getElementById("campus-author")) return () => {};
 
   const root = doc.createElement("div");
   root.id = "campus-author";
-  const badge = doc.createElement("button");
-  badge.type = "button";
-  badge.textContent = "Re";
+  const badge = design.button("Re", undefined, "", { variant: "text" });
   badge.setAttribute("aria-label", "原校园作者 Re");
   badge.setAttribute("aria-controls", "campus-author-contact");
   badge.setAttribute("aria-expanded", "false");
@@ -27,21 +25,18 @@ export function connectCampusAuthor(child) {
   description.id = "campus-author-note";
   description.textContent = "如遇到 Bug，或想交流学习，请加微信。";
   const row = doc.createElement("div");
+  row.className = "campus-author-row";
   const label = doc.createElement("label");
   label.htmlFor = "campus-author-wechat";
   label.textContent = "微信";
-  const value = doc.createElement("input");
-  value.id = label.htmlFor;
-  value.type = "text";
-  value.readOnly = true;
-  value.value = wechatID;
-  const copy = doc.createElement("button");
-  copy.type = "button";
-  copy.textContent = "复制";
+  const { element: field, control: value } = design.field("input", {
+    id: label.htmlFor, value: wechatID, readonly: true,
+  });
+  const copy = design.button("复制");
   copy.setAttribute("aria-label", "复制微信号");
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
-  row.append(label, value, copy);
+  row.append(label, field, copy);
   contact.append(title, description, row, status);
   root.append(badge, contact);
   stage.append(root);
@@ -52,7 +47,7 @@ export function connectCampusAuthor(child) {
     epoch++;
     contact.hidden = !open;
     badge.setAttribute("aria-expanded", String(open));
-    copy.textContent = "复制";
+    design.buttonText(copy, "复制");
     delete status.dataset.copied;
     status.textContent = "";
     if (open) contact.focus({ preventScroll: true });
@@ -96,7 +91,7 @@ export function connectCampusAuthor(child) {
       try { copied = legacyCopy(); } catch { /* The text remains selectable. */ }
     }
     if (attempt !== epoch) return;
-    copy.textContent = copied ? "已复制" : "复制";
+    design.buttonText(copy, copied ? "已复制" : "复制");
     status.toggleAttribute("data-copied", copied);
     status.textContent = copied ? "已复制微信号" : "可长按或选中文字复制";
   });

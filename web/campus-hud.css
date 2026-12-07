@@ -355,3 +355,26 @@ body:has(
   margin: auto;
   object-fit: contain;
 }
+
+.campus-game-select {
+  min-width: 0;
+  flex: 1;
+}
+
+.campus-native-select {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.campus-game-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.campus-game-field .t-input__inner,
+.campus-game-field .t-textarea__inner {
+  border: 0;
+}

@@ -43,6 +43,14 @@ body:is(.clean, .campus-hud-hidden) :is(.campus-clue-overlay, .campus-clue-arriv
   backdrop-filter: blur(8px);
 }
 
+.campus-clue-panel > .t-dialog__body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  color: inherit;
+}
+
 .campus-clue-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -151,21 +159,23 @@ body:is(.clean, .campus-hud-hidden) :is(.campus-clue-overlay, .campus-clue-arriv
   border: 1px solid var(--clue-stroke);
   border-radius: 9px;
   background: #223741;
+  color: var(--clue-ink);
   font-size: 15px;
   overflow-wrap: anywhere;
   cursor: pointer;
   touch-action: manipulation;
 }
 
-.campus-clue-choice:has(:checked) { border-color: #a8ccffab; background: #264b7a; }
-
-.campus-clue-choice input {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: #8dbaff;
+.campus-clue-choices .t-radio-group {
+  display: grid;
+  gap: 6px;
 }
+
+.campus-clue-choice.t-radio {
+  margin: 0;
+}
+
+.campus-clue-choice.t-is-checked { border-color: #a8ccffab; background: #264b7a; }
 
 .campus-clue-actions {
   display: flex;

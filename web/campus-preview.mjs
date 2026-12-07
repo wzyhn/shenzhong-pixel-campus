@@ -6,8 +6,8 @@ bootStatus?.nextElementSibling?.addEventListener("click", (event) => {
 });
 
 async function startCampus() {
-  const [{ createBgmController }, { mountCampusEmbed }, { createCampusIdentity, mountCampusNickname }] = await Promise.all([
-    import("./bgm.mjs"), import("./campus-embed.mjs"), import("./campus-identity.mjs"),
+  const [{ createBgmController }, { mountCampusEmbed }, { createCampusIdentity, mountCampusNickname }, design] = await Promise.all([
+    import("./bgm.mjs"), import("./campus-embed.mjs"), import("./campus-identity.mjs"), import("./tdesign.mjs"),
   ]);
   const bgm = createBgmController();
   const identity = createCampusIdentity();
@@ -32,6 +32,7 @@ async function startCampus() {
     main.replaceChildren();
     clearCampus = mountCampusEmbed(main, {
       bgm,
+      design,
       identity,
       principalID: userId,
       onReady(ready) {
@@ -50,7 +51,7 @@ async function startCampus() {
     const gate = document.createElement("div");
     gate.className = "campus-nickname-host";
     main.replaceChildren(gate);
-    clearNickname = mountCampusNickname(gate, { identity, onSession: showCampus });
+    clearNickname = mountCampusNickname(gate, { design, identity, onSession: showCampus });
   }
 
   identity.subscribe((session) => {
