@@ -183,6 +183,9 @@ test("standalone sign-in follows the exact host and current publication", async 
   assert.deepEqual(await readPublishedBrowserModes({ ...params, origin: "http://127.0.0.1:3000" }), []);
   receipt.compassNativeIngress.browserAccountModes = ["desktop", "mini"];
   assert.deepEqual(await readPublishedBrowserModes(params), []);
+  receipt.compassNativeIngress = { host: "xlxw.cc", browserAccountModes: ["desktop", "mobile"] };
+  assert.deepEqual(await readPublishedBrowserModes(params), []);
+  assert.deepEqual(await readPublishedBrowserModes({ ...params, origin: "https://xlxw.cc" }), ["desktop", "mobile"]);
 });
 
 test("the browser rejects another campus and will not exchange an expired challenge", async () => {

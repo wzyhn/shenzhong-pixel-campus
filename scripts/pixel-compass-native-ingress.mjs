@@ -1,10 +1,10 @@
 import { isIP } from "node:net";
-import { pixelAccountActions } from "../web/pixel-compass-ingress.mjs";
+import { compassPixelLegacyHost, isCompassPixelHost, pixelAccountActions } from "../web/pixel-compass-ingress.mjs";
 
-export const compassNativeIngressHost = "shenzhong.wequer.cn";
 const confirmationID = "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
 
-export function pixelCompassNativeIngress(trustedTLSProxies, browserAccountModes = []) {
+export function pixelCompassNativeIngress(trustedTLSProxies, browserAccountModes = [], host = compassPixelLegacyHost) {
+  if (!isCompassPixelHost(host)) throw new Error("正式像素入口使用了未登记的域名");
   const ranges = [...new Set((trustedTLSProxies || "").split(",").map((value) => value.trim()))];
   for (const range of ranges) {
     const match = /^([a-fA-F0-9.:]+)\/([1-9][0-9]{0,2})$/.exec(range);
@@ -22,17 +22,17 @@ export function pixelCompassNativeIngress(trustedTLSProxies, browserAccountModes
     ...ranges.map((range) => `set_real_ip_from ${range};`),
     "real_ip_header X-Forwarded-For;",
     "real_ip_recursive off;",
-    ...publishedAccountLocation(`(?:${pixelAccountActions})`, "POST"),
-    ...(confirmations.length ? publishedAccountLocation(`(?:${confirmations.join("|")})/${confirmationID}`, "GET") : []),
+    ...publishedAccountLocation(host, `(?:${pixelAccountActions})`, "POST"),
+    ...(confirmations.length ? publishedAccountLocation(host, `(?:${confirmations.join("|")})/${confirmationID}`, "GET") : []),
     "",
   ].join("\n");
 }
 
-function publishedAccountLocation(path, method) {
+function publishedAccountLocation(host, path, method) {
   return [
     `location ~ "^/pixel/account/${path}$" {`,
     '    if ($request_uri != $uri) { return 404; }',
-    `    if ($http_host != ${compassNativeIngressHost}) { return 404; }`,
+    `    if ($http_host != ${host}) { return 404; }`,
     `    if ($request_method != ${method}) {`,
     `        add_header Allow ${method} always;`,
     '        add_header Cache-Control "no-store" always;',
@@ -47,7 +47,7 @@ function publishedAccountLocation(path, method) {
     ] : []),
     "    client_max_body_size 8k;",
     "    proxy_pass_request_headers off;",
-    `    proxy_set_header Host ${compassNativeIngressHost};`,
+    `    proxy_set_header Host ${host};`,
     "    proxy_set_header Content-Type $content_type;",
     "    proxy_set_header Cookie $http_cookie;",
     "    proxy_set_header Origin $http_origin;",

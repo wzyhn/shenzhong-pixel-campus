@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 import { pixelCompassNativeIngress } from "../scripts/pixel-compass-native-ingress.mjs";
 import { contentPolicy } from "./pixel-b401.mjs";
 import { exportPixelRelease } from "./pixel-release.mjs";
-import { compassSceneCapabilities, isPixelCompassRoute, permitsPixelCompassRoute, pixelCompassNginx,
+import { compassPixelShareOrigin, compassSceneCapabilities, isPixelCompassRoute, permitsPixelCompassRoute, pixelCompassNginx,
   pixelCompassUpstream } from "./pixel-compass-ingress.mjs";
 
 test("Compass ingress only forwards the account and registered Shenzhou room over a private service", () => {
@@ -74,6 +74,25 @@ test("compiled production confirmation routes open only the opted-in channel and
     assert.match(nginx, /proxy_set_header Referer \$http_referer;/);
     assert.match(nginx, /proxy_next_upstream off;/);
   }
+});
+
+test("the new campus origin keeps both confirmation routes and share links on the bound site", () => {
+  const nginx = pixelCompassNativeIngress("127.0.0.10/32", ["desktop", "mobile"], "xlxw.cc");
+  const locations = [...nginx.matchAll(/^location ~ "([^"\n]+)"/gm)].map(([, location]) => new RegExp(location));
+  const challenge = "67f7506b-3332-4dd1-a9aa-04ba9b27cf0f";
+  assert.ok(locations[1].test("/pixel/account/qr/" + challenge));
+  assert.ok(locations[1].test("/pixel/account/open/" + challenge));
+  assert.equal(nginx.match(/if \(\$http_host != xlxw\.cc\)/g).length, 2);
+  assert.equal(nginx.match(/proxy_set_header Host xlxw\.cc;/g).length, 2);
+  assert.doesNotMatch(nginx, /shenzhong\.wequer\.cn/);
+  for (const host of ["", "https://xlxw.cc", "www.xlxw.cc", "xlxw.cc:443"]) {
+    assert.throws(() => pixelCompassNativeIngress("127.0.0.10/32", [], host), /未登记的域名/);
+  }
+
+  assert.equal(compassPixelShareOrigin("https://xlxw.cc", "shenzhong", false), "https://xlxw.cc");
+  assert.equal(compassPixelShareOrigin("https://shenzhong.wequer.cn", "shenzhong", false), "https://shenzhong.wequer.cn");
+  assert.equal(compassPixelShareOrigin("https://preview.example.test", "shenzhong", false), "https://shenzhong.wequer.cn");
+  assert.equal(compassPixelShareOrigin("http://127.0.0.1:3000", "shenzhong", true), "http://127.0.0.1:3000");
 });
 
 test("protected admission does not receive the public offline shell or entry module", async () => {

@@ -485,11 +485,11 @@ export function signinPanel({ value, change, sign, busy, snapshot, login, accoun
     const waiting = handoff?.state === "pending";
     const approved = handoff?.state === "approved" || handoff?.state === "issued";
     const target = handoff?.confirmation;
-    const waitingText = target?.qr ? "用微信扫码，确认后回到此页。" : "在小程序确认后，回到当前页面继续。";
+    const waitingText = target?.qr ? "用微信扫小程序码，确认后回到此页。" : "在微信小程序确认后，回到当前页面继续。";
     const status = waiting ? (qrFailed ? "暂时无法生成登录码，可以重新发起。" : waitingText) : approved
       ? (handoff.approvedName ? handoff.approvedName + " 已确认" : "账号已确认")
       : handoff?.state === "expired" ? "这次申请已过期" : handoff ? "这次申请已结束" :
-      login ? "用校里校外账号继续。" : "登录暂不可用，可以继续逛校园。";
+      login ? (accountBusy ? "正在准备微信小程序登录" : "用校里校外账号继续。") : "登录暂不可用，可以继续逛校园。";
     return [
       h("p", { class: "muted", role: "status", "data-pixel-private": approved ? "" : undefined }, status),
       waiting && target?.qr && !qrFailed && h("img", { class: "pixel-account-qr", src: target.qr, width: 180, height: 180,

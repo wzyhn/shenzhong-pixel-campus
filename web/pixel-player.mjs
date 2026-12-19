@@ -13,6 +13,7 @@ import "tdesign-vue-next/es/alert/style/css.mjs";
 import "./pixel-player.css";
 import { canWalkSegment, isWalkable, nearbyPlace, placesMatching, sceneKey } from "./pixel-model.mjs";
 import { coldCompassMapURL, reviewedCompassPlace } from "./pixel-compass-places.mjs";
+import { compassPixelShareOrigin } from "./pixel-compass-ingress.mjs";
 import { assetURL, atlas, button, miniCampusMap } from "./pixel-view.mjs";
 import { activateGrid } from "./pixel-motion.mjs";
 import { connectAtlasControls, connectPixelTouch } from "./pixel-input.mjs";
@@ -85,8 +86,7 @@ function getPlace(scene, id) {
 }
 
 function shareLink(scene, place) {
-  const origin = isLocal ? location.origin
-    : scene.slug === "shenzhong" ? "https://shenzhong.wequer.cn" : location.origin;
+  const origin = compassPixelShareOrigin(location.origin, scene.slug, isLocal);
   return origin + "/c/" + scene.slug + (place ? "/p/" + place.id : "");
 }
 
@@ -2600,6 +2600,10 @@ const player = (nativeLaunch) => ({
             usingOfflineCampus.value && button("重新联网", () => location.reload(), { variant: "text", size: "small", class: "offline-campus-reopen" })]),
           h("div", { class: "hud-top-actions" }, [
             !canWalk && button("全图", () => show("atlas"), { icon: "map", class: "hud-button" }),
+            !browserAccount.value && availableBrowserMode() && button("登录", (event) => {
+              show("signin", event.currentTarget);
+              void beginAccountHandoff();
+            }, { ariaLabel: "登录校里校外", class: "hud-button", variant: "outline" }),
             button("更多", (event) => show("more", event.currentTarget), { icon: "more", iconOnly: true, class: "hud-button hud-more" }),
           ]),
         ]),
