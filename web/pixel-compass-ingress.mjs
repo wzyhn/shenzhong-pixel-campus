@@ -1,8 +1,19 @@
 export const compassPixelCampusID = "shenzhou-changjiang-east-road";
+export const compassPixelLegacyHost = "shenzhong.wequer.cn";
+export const compassPixelPrimaryHost = "xlxw.cc";
 export const pixelAccountActions = "challenges|status|exchange|verify|cancel|logout";
 const account = `account/(?:(?:${pixelAccountActions})|(?:qr|open)/[0-9a-f-]{36})`;
 const social = "social/" + compassPixelCampusID;
 const presence = social + "/presence/(?:access|roster|join|heartbeat|visibility|invite|follow|leave)";
+
+export function isCompassPixelHost(host) {
+  return host === compassPixelLegacyHost || host === compassPixelPrimaryHost;
+}
+
+export function compassPixelShareOrigin(origin, campusSlug, local) {
+  return local || campusSlug !== "shenzhong" || origin === "https://" + compassPixelPrimaryHost
+    ? origin : "https://" + compassPixelLegacyHost;
+}
 
 function compassRoute({ account: login, chat, presence: room }) {
   const routes = [login && account, chat && social, room && presence].filter(Boolean);
